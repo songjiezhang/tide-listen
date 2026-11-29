@@ -657,6 +657,7 @@
   "settings.other.resource_cache": "資源緩存",
   "settings.other.resource_cache_desc": "包括圖片、音頻等緩存，清理後這些資源將需要重新下載，不建議清理，軟件會根據磁盤空間動態管理緩存大小",
   "settings.other.resource_cache_label": "已使用緩存大小：",
+  "settings.other.resource_cache_limit": "緩存上限",
   "settings.play_detail": "播放詳情頁設置",
   "settings.play_detail.cover_style": "封面樣式",
   "settings.play_detail.cover_style_cd": "CD",

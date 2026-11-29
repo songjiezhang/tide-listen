@@ -4,7 +4,7 @@ import { PassThrough } from 'node:stream'
 
 import { getMimeType } from '@any-listen/common/mime'
 import { isUrl } from '@any-listen/common/utils'
-import { extname, getFileStats, joinPath, removeFileIgnoreError } from '@any-listen/nodejs'
+import { extname, joinPath, removeFileIgnoreError } from '@any-listen/nodejs'
 import { request, type Response } from '@any-listen/nodejs/request'
 
 import { logs } from '../logs'
@@ -32,34 +32,35 @@ const RANGE_NOT_SATISFIABLE_RESULT: Result = {
 
 const getCachedFile = async (id: string, rangeHeader?: string): Promise<Result | null> => {
   const filePath = joinPath(proxyServerState.cacheDir, id)
-  const stat = await getFileStats(filePath)
-  if (!stat) return null
-  const range = parseRange(rangeHeader)
-  const size = stat.size
-  let finalStart = 0
-  let finalEnd = size - 1
-  if (range) {
-    if (range.start != null) {
-      if (range.start >= size) return RANGE_NOT_SATISFIABLE_RESULT
-      finalStart = range.start
+  // Hold the file open before looking up its range. A concurrent trim can
+  // unlink its name while the response still needs these bytes.
+  const file = await fs.promises.open(filePath, 'r').catch(() => null)
+  if (!file) return null
+  try {
+    const stat = await file.stat()
+    const range = parseRange(rangeHeader)
+    const size = stat.size
+    const start = range?.start ?? 0
+    const end = range?.end ?? size - 1
+    if (range && (start >= size || end >= size || end < start)) {
+      await file.close()
+      return RANGE_NOT_SATISFIABLE_RESULT
     }
-    if (range.end != null) {
-      if (range.end >= size) return RANGE_NOT_SATISFIABLE_RESULT
-      finalEnd = range.end
+    return {
+      headers: {
+        'content-range': `bytes ${start}-${end}/${size}`,
+        'accept-ranges': 'bytes',
+        'content-length': (end - start + 1).toString(),
+        'content-type': getMimeType(id),
+        'cache-control': 'public, max-age=31536000, immutable',
+        'last-modified': stat.mtime.toUTCString(),
+      },
+      statusCode: range ? 206 : 200,
+      body: file.createReadStream(size ? { start, end } : {}),
     }
-  }
-
-  return {
-    headers: {
-      'content-range': `bytes ${finalStart}-${finalEnd}/${size}`,
-      'accept-ranges': 'bytes',
-      'content-length': (finalEnd - finalStart + 1).toString(),
-      'content-type': getMimeType(id),
-      'cache-control': 'public, max-age=31536000, immutable',
-      'last-modified': stat.mtime.toUTCString(),
-    },
-    statusCode: range ? 206 : 200,
-    body: fs.createReadStream(filePath, { start: finalStart, end: finalEnd }),
+  } catch (error) {
+    await file.close()
+    throw error
   }
 }
 
@@ -154,40 +155,57 @@ export const proxyRequest = async (name: string, rawHeaders?: IncomingHttpHeader
   }
 
   let tee: PassThrough | undefined
+  const contentLength = Number(resp.headers['content-length']) || 0
   if (
     proxyInfo.enabledCache &&
     resp.statusCode !== 304 &&
-    isFullRange(resp.headers['content-range'], parseInt(resp.headers['content-length'] ?? '0', 10)) &&
-    !proxyServerState.activeWriteStreams.has(name)
+    contentLength <= proxyServerState.cacheLimitBytes &&
+    isFullRange(resp.headers['content-range'], contentLength) &&
+    !proxyServerState.activeTempFiles.has(name + TEMP_FILE_EXT)
   ) {
     // If the range is not specified, we can cache the entire file
     const filePath = joinPath(proxyServerState.cacheDir, name)
     const tempPath = `${filePath}${TEMP_FILE_EXT}`
-    await removeFileIgnoreError(filePath)
     // use PassThrough to pipe the response body to both the caller and the file
     tee = new PassThrough()
     resp.body.pipe(tee)
     const writeStream = fs.createWriteStream(tempPath, { flags: 'w' })
     resp.body.pipe(writeStream)
+    // Keep serving the response when a chunked download outgrows the cache.
+    let received = 0
+    const checkLimit = (chunk: string | Buffer) => {
+      received += Buffer.byteLength(chunk)
+      if (received > proxyServerState.cacheLimitBytes) {
+        resp.body.unpipe(writeStream)
+        writeStream.destroy()
+      }
+    }
+    if (!contentLength && Number.isFinite(proxyServerState.cacheLimitBytes)) resp.body.on('data', checkLimit)
     resp.body.on('error', (err) => {
       console.log('resp body error', err)
       logs.ProxyService.logcat.error(`resp body error, name: ${name}`, err)
       writeStream.destroy()
-      void removeFileIgnoreError(filePath)
-    })
-    writeStream.on('finish', () => {
-      fs.rename(tempPath, filePath, (err) => {
-        if (err) fs.unlink(tempPath, () => {})
-      })
     })
     writeStream.on('error', (err) => {
       logs.ProxyService.logcat.error(`writeStream error, name: ${name}`, err)
-      fs.unlink(filePath, () => {})
     })
-    writeStream.on('close', () => {
-      proxyServerState.activeWriteStreams.delete(name)
+    resp.body.once('close', () => {
+      if (!resp.body.readableEnded) writeStream.destroy()
     })
-    proxyServerState.activeWriteStreams.set(name, writeStream)
+    writeStream.once('close', async () => {
+      resp.body.off('data', checkLimit)
+      try {
+        if (writeStream.writableFinished) {
+          await fs.promises.rename(tempPath, filePath)
+          proxyServerState.onCacheWrite?.()
+        } else await removeFileIgnoreError(tempPath)
+      } catch {
+        await removeFileIgnoreError(tempPath)
+      } finally {
+        proxyServerState.activeTempFiles.delete(name + TEMP_FILE_EXT)
+      }
+    })
+    proxyServerState.activeTempFiles.add(name + TEMP_FILE_EXT)
   }
   return {
     statusCode: resp.statusCode,

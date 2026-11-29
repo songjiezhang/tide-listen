@@ -475,7 +475,8 @@ final class LxDataSource implements DataSource {
 
   private Stream openFile(DataSpec spec, String key, ResolvedUrlCache.Entry file,
       String name, StreamCall call) throws IOException {
-    DataSpec remote = spec.buildUpon().setUri(Uri.parse(file.url)).setKey(file.mediaCacheKey()).build();
+    DataSpec remote = spec.buildUpon().setUri(Uri.parse(file.url)).setKey(file.mediaCacheKey())
+        .setFlags(spec.flags | DataSpec.FLAG_ALLOW_CACHE_FRAGMENTATION).build();
     OkHttpDataSource http = new OkHttpDataSource.Factory(call).setUserAgent(MEDIA_USER_AGENT)
         .setContentTypePredicate(LxDataSource::audioContentType).createDataSource();
     DataSource source = MediaCache.wrap(context, http);

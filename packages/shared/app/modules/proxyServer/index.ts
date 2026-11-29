@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import fs from 'node:fs/promises'
 
 import { buildVirtualPublicPath } from '@any-listen/common/tools'
@@ -5,7 +6,7 @@ import { checkAndCreateDir, checkFile, extname, joinPath, randomBytes, toMD5, to
 import { verifyResource, type Options } from '@any-listen/nodejs/request'
 
 // import { logs } from '../logs'
-import { checkAllowedExt } from './shared'
+import { checkAllowedExt, TEMP_FILE_EXT } from './shared'
 import { proxyServerState } from './state'
 
 export const generateName = (url: string) => {
@@ -38,7 +39,17 @@ export const checkProxyCache = async (url: string) => {
 export const writeProxyCache = async (fileName: string, data: Uint8Array) => {
   const name = generateName(fileName)
   const filePath = joinPath(proxyServerState.cacheDir, name)
-  await fs.writeFile(filePath, data)
+  const tempName = randomUUID() + TEMP_FILE_EXT
+  const tempPath = joinPath(proxyServerState.cacheDir, tempName)
+  proxyServerState.activeTempFiles.add(tempName)
+  try {
+    await fs.writeFile(tempPath, data)
+    await fs.rename(tempPath, filePath)
+    proxyServerState.onCacheWrite?.()
+  } finally {
+    proxyServerState.activeTempFiles.delete(tempName)
+    await fs.rm(tempPath, { force: true })
+  }
   return buildVirtualPublicPath(proxyServerState.proxyBaseUrl, name)
 }
 

@@ -274,6 +274,8 @@ public final class PlayerActivity extends Activity {
               store.prefs.getBoolean("showListeningList", false),
               "quality",
               store.prefs.getString("quality", "auto"),
+              "cacheLimitMb",
+              MediaCache.limitMb(this),
               "playMode",
               store.prefs.getString("playMode", "order"),
               "includeBetaUpdates",
@@ -469,6 +471,24 @@ public final class PlayerActivity extends Activity {
         if (!Arrays.asList("auto", "128k", "320k", "flac").contains(arg)) return;
         store.prefs.edit().putString("quality", arg).apply();
         refresh();
+        break;
+      case "cacheLimitMb":
+        int limitMb = Integer.parseInt(arg);
+        runJob("正在调整播放缓存…", () -> {
+          MediaCache.setLimitMb(this, limitMb);
+          return "";
+        });
+        break;
+      case "clearMediaCache":
+        new AlertDialog.Builder(this)
+            .setTitle("清空播放缓存？")
+            .setMessage("再次播放这些歌曲时需要重新加载。")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("清空", (dialog, which) -> runJob("正在清空播放缓存…", () -> {
+              MediaCache.clear(this);
+              return "播放缓存已清空";
+            }))
+            .show();
         break;
       case "lyrics":
         JSONObject lyric = new JSONObject(arg);

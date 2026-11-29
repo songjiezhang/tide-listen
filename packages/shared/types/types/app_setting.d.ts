@@ -77,6 +77,7 @@ declare global {
        * 是否启用调试日志
        */
       'common.enableDebug': boolean
+      'common.cacheLimitMb': number
 
       /**
        * 启动时自动播放歌曲

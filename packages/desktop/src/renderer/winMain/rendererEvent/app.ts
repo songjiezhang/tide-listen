@@ -1,4 +1,3 @@
-import { clearCache, getCacheSize } from '@any-listen/app/cache'
 import { exportData, importData } from '@any-listen/app/modules/backup'
 import { logs } from '@any-listen/app/modules/logs'
 import { proxyServerState } from '@any-listen/app/modules/proxyServer/state'
@@ -6,6 +5,7 @@ import { proxyServerState } from '@any-listen/app/modules/proxyServer/state'
 import { appState, updateSetting } from '@/app'
 import { quit } from '@/app/actions'
 import { executeCommand } from '@/modules/command'
+import { clearResourceCache, getResourceCacheSize } from '@/modules/proxyServer/cache'
 import { clipboardReadText, clipboardWriteText, exitApp, openDirInExplorer, openUrl } from '@/shared/electron'
 import { getFonts } from '@/shared/fontManage'
 import { workers } from '@/worker'
@@ -14,9 +14,7 @@ import type { ExposeFunctions } from '.'
 import { checkUpdate, downloadUpdate, restartUpdate } from '../autoUpdate'
 import { winMainEvent } from '../event'
 import {
-  clearCache as clearAppCache,
   closeWindow,
-  getCacheSize as getAppCacheSize,
   minimize,
   setFullScreen,
   showOpenDialog,
@@ -96,11 +94,10 @@ export const createExposeApp = () => {
       return getFonts()
     },
     async getCacheSize() {
-      const sizes = await Promise.all([getAppCacheSize(), getCacheSize()])
-      return sizes.reduce((a, b) => a + b, 0)
+      return getResourceCacheSize()
     },
     async clearCache() {
-      await Promise.all([clearAppCache(), clearCache()])
+      await clearResourceCache()
     },
     async exportData(event, path, types) {
       await exportData(path, types)

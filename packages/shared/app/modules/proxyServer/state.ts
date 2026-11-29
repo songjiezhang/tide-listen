@@ -1,5 +1,3 @@
-import type { WriteStream } from 'node:fs'
-
 import { createCache } from '@any-listen/common/cache'
 import type { Options } from '@any-listen/nodejs/request'
 
@@ -15,6 +13,8 @@ export const proxyServerState = {
     max: 1000,
     ttl: 1000 * 60 * 60 * 6,
   }),
-  activeWriteStreams: new Map<string, WriteStream>(),
+  activeTempFiles: new Set<string>(),
+  cacheLimitBytes: Infinity,
+  onCacheWrite: undefined as (() => void) | undefined,
   proxyUrlKey: '',
 }

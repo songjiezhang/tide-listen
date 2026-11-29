@@ -6,6 +6,7 @@ import { initProxyServer as initProxyServerState, proxyRequest } from '@any-list
 import { PROXY_SERVER_PATH } from '@any-listen/common/constants'
 
 import { appState } from '@/app'
+import { initResourceCache } from './cache'
 
 let DEFAULT_PORT = 19500
 let retryCount = 0
@@ -100,5 +101,6 @@ export const initProxyServer = async () => {
       dns.setDefaultResultOrder(defaultResultOrder)
     })
   console.log('Proxy server running at', proxyHost)
-  void initProxyServerState(proxyHost, PROXY_SERVER_PATH, appState.cacheDataPath)
+  await initProxyServerState(proxyHost, PROXY_SERVER_PATH, appState.cacheDataPath)
+  initResourceCache()
 }

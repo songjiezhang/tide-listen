@@ -333,16 +333,6 @@ export const setThumbnailClip = (region: Electron.Rectangle) => {
   browserWindow.setThumbnailClip(region)
 }
 
-export const clearCache = async () => {
-  if (!browserWindow) throw new Error('main window is undefined')
-  await browserWindow.webContents.session.clearCache()
-}
-
-export const getCacheSize = async () => {
-  if (!browserWindow) throw new Error('main window is undefined')
-  return browserWindow.webContents.session.getCacheSize()
-}
-
 export const getWebContents = () => {
   // if (!browserWindow) throw new Error('main window is undefined')
   return browserWindow?.webContents

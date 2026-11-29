@@ -9,10 +9,12 @@ import androidx.media3.datasource.DataSource;
 import androidx.media3.datasource.DataSpec;
 import androidx.media3.datasource.TransferListener;
 import androidx.media3.datasource.cache.Cache.CacheException;
+import androidx.media3.datasource.cache.CacheSpan;
 import androidx.media3.datasource.cache.SimpleCache;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.HashMap;
@@ -250,6 +252,61 @@ public class PlaybackRecoveryTest {
     assertEquals("direct", readAll());
     assertNull(MediaCache.get(context));
     assertFalse(store.sources.urlCache.recovering(key, "a", 1, "tx"));
+  }
+
+  private void addSparseSong(SimpleCache cache, String id, long bytes) throws Exception {
+    CacheSpan hole = cache.startReadWrite(id, 0, bytes);
+    try {
+      File file = cache.startFile(id, 0, bytes);
+      try (RandomAccessFile songFile = new RandomAccessFile(file, "rw")) {
+        songFile.setLength(bytes);
+      }
+      cache.commitFile(file, bytes);
+    } finally {
+      cache.releaseHoleSpan(hole);
+    }
+  }
+
+  @Test public void changingLimitTrimsOldSpansAndSurvivesRestart() throws Exception {
+    long mb = 1024L * 1024L;
+    assertEquals(1024, MediaCache.limitMb(context));
+    MediaCache.setLimitMb(context, 5120);
+    SimpleCache cache = MediaCache.get(context);
+    addSparseSong(cache, "old", 200 * mb);
+    addSparseSong(cache, "recent", 200 * mb);
+    assertEquals(400 * mb, cache.getCacheSpace());
+    MediaCache.setLimitMb(context, 246);
+    assertSame(cache, MediaCache.get(context));
+    assertFalse(cache.isCached("old", 0, 1));
+    assertEquals(200 * mb, cache.getCacheSpace());
+    assertTrue(cache.isCached("recent", 0, 200 * mb));
+    cache.release();
+    ReflectionHelpers.setStaticField(MediaCache.class, "instance", null);
+    assertEquals(246, MediaCache.limitMb(context));
+    cache = MediaCache.get(context);
+    addSparseSong(cache, "new", 100 * mb);
+    assertEquals(100 * mb, cache.getCacheSpace());
+    assertThrows(IllegalArgumentException.class, () -> MediaCache.setLimitMb(context, 245));
+    assertThrows(IllegalArgumentException.class, () -> MediaCache.setLimitMb(context, 5121));
+  }
+
+  @Test public void clearDuringCachedPlaybackKeepsReaderAndReloadsNextPlay() throws Exception {
+    server.enqueue(audio("cached"));
+    data.open(song);
+    assertEquals("cached", readAll());
+    data.close();
+    data.open(song);
+    MediaCache.clear(context);
+    assertEquals(0, MediaCache.get(context).getCacheSpace());
+    assertEquals("cached", readAll());
+    data.close();
+    assertEquals(1, server.getRequestCount());
+    server.enqueue(audio("cached"));
+    data.open(song);
+    assertEquals("cached", readAll());
+    data.close();
+    assertEquals(2, server.getRequestCount());
+    assertEquals(6, MediaCache.get(context).getCacheSpace());
   }
 
   @Test public void diskFullDuringReadResumesAfterLastDeliveredByte() throws Exception {

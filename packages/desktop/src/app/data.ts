@@ -74,6 +74,15 @@ export const saveSetting = (setting?: Partial<AnyListen.AppSetting>, isInit = fa
     originSetting = { ...defaultSetting }
   } else originSetting = appState.appSetting
 
+  if (setting && 'common.cacheLimitMb' in setting) {
+    const limit = setting['common.cacheLimitMb']
+    setting = {
+      ...setting,
+      'common.cacheLimitMb': typeof limit === 'number' && Number.isFinite(limit)
+        ? Math.max(246, Math.min(5120, Math.round(limit)))
+        : defaultSetting['common.cacheLimitMb'],
+    }
+  }
   const result = mergeSetting(originSetting, setting)
 
   result.setting.version = defaultSetting.version

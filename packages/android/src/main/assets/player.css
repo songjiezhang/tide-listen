@@ -136,6 +136,9 @@ nav svg { width: 18px; height: 18px; }
 .setting label { white-space: nowrap; }
 .setting input[type="checkbox"] { width: 22px; height: 22px; flex: none; accent-color: var(--accent); }
 .setting select { max-width: 50%; }
+.cacheLimit { flex-wrap: wrap; }
+.cacheLimit output { font-variant-numeric: tabular-nums; }
+.cacheLimit input { width: 100%; min-height: 44px; margin: 0; accent-color: var(--accent); }
 .settingGroups section { padding-bottom: 14px; min-width: 0; }
 #status, .sourceStatus { color: #c9b5ff; font-size: 13px; padding-top: 5px; }
 .sourceStatus { white-space: pre-line; }

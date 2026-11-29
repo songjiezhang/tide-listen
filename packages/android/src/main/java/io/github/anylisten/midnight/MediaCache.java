@@ -9,28 +9,93 @@ import androidx.media3.datasource.DataSource;
 import androidx.media3.datasource.DataSpec;
 import androidx.media3.datasource.FileDataSource;
 import androidx.media3.datasource.TransferListener;
+import androidx.media3.datasource.cache.Cache;
 import androidx.media3.datasource.cache.Cache.CacheException;
 import androidx.media3.datasource.cache.CacheDataSink;
 import androidx.media3.datasource.cache.CacheDataSource;
+import androidx.media3.datasource.cache.CacheEvictor;
+import androidx.media3.datasource.cache.CacheSpan;
 import androidx.media3.datasource.cache.ContentMetadata;
-import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor;
 import androidx.media3.datasource.cache.SimpleCache;
 import java.io.File;
 import java.io.IOException;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeSet;
 import okio.ByteString;
 
 /** Process-wide bounded cache of versioned audio representations. */
 @androidx.annotation.OptIn(markerClass = UnstableApi.class)
 final class MediaCache {
   private static final String TAG = "LxTiming";
-  private static final long MAX_CACHE_BYTES = 256L * 1024L * 1024L;
+  static final int MIN_MB = 246, DEFAULT_MB = 1024, MAX_MB = 5120;
+  private static final long MB = 1024L * 1024L;
   private static final long FRAGMENT_SIZE_BYTES = 5L * 1024L * 1024L;
   private static SimpleCache instance;
+  private static SizeEvictor evictor;
   private static boolean failed;
 
   private MediaCache() {}
+
+  static int limitMb(Context context) {
+    int saved = context.getSharedPreferences("media-cache-settings", Context.MODE_PRIVATE)
+        .getInt("limitMb", DEFAULT_MB);
+    return Math.max(MIN_MB, Math.min(MAX_MB, saved));
+  }
+
+  static synchronized void setLimitMb(Context context, int mb) {
+    if (mb < MIN_MB || mb > MAX_MB) throw new IllegalArgumentException("缓存容量超出范围");
+    context.getSharedPreferences("media-cache-settings", Context.MODE_PRIVATE)
+        .edit().putInt("limitMb", mb).apply();
+    // Open existing on-disk spans even if playback has not started in this process.
+    SimpleCache cache = instance != null ? instance : get(context);
+    if (cache != null) {
+      synchronized (cache) {
+        evictor.limit = mb * MB;
+        evictor.trim(cache, 0);
+      }
+    }
+  }
+
+  static synchronized void clear(Context context) throws IOException {
+    SimpleCache cache = instance != null ? instance : get(context);
+    if (cache == null) throw new IOException("无法访问播放缓存");
+    synchronized (cache) {
+      for (String key : cache.getKeys()) cache.removeResource(key);
+    }
+  }
+
+  // SimpleCache serializes callbacks on its monitor. Resizing under that same lock
+  // keeps active data sources attached to the cache while changing the quota.
+  private static final class SizeEvictor implements CacheEvictor {
+    long limit;
+    final TreeSet<CacheSpan> oldestFirst = new TreeSet<>((a, b) -> {
+      int age = Long.compare(a.lastTouchTimestamp, b.lastTouchTimestamp);
+      return age == 0 ? a.compareTo(b) : age;
+    });
+
+    SizeEvictor(long limit) { this.limit = limit; }
+
+    void trim(Cache cache, long incoming) {
+      while (!oldestFirst.isEmpty() && cache.getCacheSpace() > limit - incoming)
+        cache.removeSpan(oldestFirst.first());
+    }
+
+    @Override public boolean requiresCacheSpanTouches() { return true; }
+    @Override public void onCacheInitialized() {}
+    @Override public void onStartFile(Cache cache, String key, long position, long length) {
+      if (length > 0) trim(cache, length);
+    }
+    @Override public void onSpanAdded(Cache cache, CacheSpan span) {
+      oldestFirst.add(span);
+      trim(cache, 0);
+    }
+    @Override public void onSpanRemoved(Cache cache, CacheSpan span) { oldestFirst.remove(span); }
+    @Override public void onSpanTouched(Cache cache, CacheSpan oldSpan, CacheSpan newSpan) {
+      oldestFirst.remove(oldSpan);
+      oldestFirst.add(newSpan);
+    }
+  }
 
   static String cacheKey(String sourceId, int revision, String platform, String songMid,
       String quality, String url, String generation) {
@@ -47,10 +112,11 @@ final class MediaCache {
     try {
       Context app = context.getApplicationContext();
       File dir = new File(app.getCacheDir(), "media-cache");
+      evictor = new SizeEvictor(limitMb(app) * MB);
       SimpleCache cache =
           new SimpleCache(
               dir,
-              new LeastRecentlyUsedCacheEvictor(MAX_CACHE_BYTES),
+              evictor,
               new StandaloneDatabaseProvider(app));
       try {
         cache.checkInitialization();

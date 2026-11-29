@@ -15,6 +15,7 @@ const defaultSetting: AnyListen.AppSetting = {
   'common.showChangeLog': true,
   'common.enableTrash': true,
   'common.enableDebug': false,
+  'common.cacheLimitMb': 1024,
 
   'player.startupAutoPlay': false,
   'player.togglePlayMethod': 'listLoop',

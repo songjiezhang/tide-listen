@@ -369,7 +369,11 @@ function sourceCards() {
     (i + 1 < enabled.length ? actions(item, '下移', 'lowerSource') : '') +
     actions(item, '移除', 'removeSource') + '</div></article>').join('')
 }
+function cacheSizeLabel(mb) {
+  return mb % 1024 === 0 ? (mb / 1024) + ' GB' : mb + ' MB'
+}
 function settings() {
+  const cacheMb = data.cacheLimitMb || 1024
   const paired = data.tide && data.tide.account
   const syncTime = data.lastSync ? '上次同步 · ' + new Date(data.lastSync).toLocaleString() : data.syncConfigured ? '等待同步' : '尚未配置';
   return '<div class="pageTitle"><h1>设置</h1></div><div class="settingGroups"><section>' +
@@ -393,7 +397,13 @@ function settings() {
     toggleOption('keepScreen', '播放时保持亮屏', '播放器位于前台时生效') +
     toggleOption('showListeningList', '显示试听列表') +
     (data.car ? toggleOption('resumeOnOpen', '打开应用时自动续播', '从上次保存的歌曲和进度继续播放') +
-      toggleOption('largeControls', '加大文字与触控区') : '') + '</section><section><h2>音源</h2>' +
+      toggleOption('largeControls', '加大文字与触控区') : '') + '</section><section><h2>播放缓存</h2>' +
+    '<label class="setting cacheLimit" for="cacheLimit"><span><strong>缓存上限</strong><small>246 MB – 5 GB</small></span>' +
+    '<output id="cacheSizeLabel" for="cacheLimit">' + cacheSizeLabel(cacheMb) + '</output>' +
+    '<input id="cacheLimit" data-pref="cacheLimitMb" type="range" min="246" max="5120" step="1" value="' + cacheMb +
+    '" aria-label="缓存上限" aria-valuetext="' + cacheSizeLabel(cacheMb) + '"' + (data.busy ? ' disabled' : '') + '></label>' +
+    '<button type="button" class="secondary" data-do="clearMediaCache"' + (data.busy ? ' disabled' : '') +
+    '>清空缓存</button></section><section><h2>音源</h2>' +
     '<div class="setting sourceSetting"><div><strong>音源管理</strong><small>' +
     esc(data.sources.length ? '已启用 ' + data.sources.filter((item) => item.enabled).length + ' 个 · 同音质按优先级逐个尝试' : '尚未导入') + '</small></div>' +
     '<span class="sourceButtons">' +
@@ -655,7 +665,7 @@ view.addEventListener('click', (event) => {
   else if (item.do === 'save-online' && online) {
     app('saveCatalog', { action: detailAction(), id: String(online.id), name: online.name, platform: online.platform })
   } else if (item.do && item.do.startsWith('tideSources:')) app('tideSources', item.do.slice('tideSources:'.length))
-  else if (['tidePair', 'tideDisconnect', 'tideApprove', 'dav', 'sync', 'source', 'updateSources', 'checkAppUpdate', 'projectSource'].includes(item.do)) app(item.do)
+  else if (['tidePair', 'tideDisconnect', 'tideApprove', 'dav', 'sync', 'source', 'updateSources', 'checkAppUpdate', 'projectSource', 'clearMediaCache'].includes(item.do)) app(item.do)
   else if (item.do === 'retry-options') {
     loadCatalog('options')
     draw()
@@ -667,6 +677,11 @@ view.addEventListener('click', (event) => {
   }
 })
 view.addEventListener('input', (event) => {
+  if (event.target.id === 'cacheLimit') {
+    const label = cacheSizeLabel(Number(event.target.value))
+    el('cacheSizeLabel').textContent = label
+    event.target.setAttribute('aria-valuetext', label)
+  }
   if (event.target.form && event.target.form.id === 'carSearch' && event.target.type === 'search')
     searchDraft = event.target.value
 })

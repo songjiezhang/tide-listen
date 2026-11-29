@@ -31,32 +31,43 @@ export const parseRange = (range?: string) => {
   return { start, end }
 }
 
-export const getCacheSize = async () => {
+const listCacheFiles = async () => {
   const dir = proxyServerState.cacheDir
-  let totalSize = 0
-  const files = await fs.readdir(dir)
-  for (const file of files) {
-    if (file.endsWith(TEMP_FILE_EXT)) continue
-    const filePath = joinPath(dir, file)
-    const stat = await fs.stat(filePath)
-    if (stat.isFile()) {
-      totalSize += stat.size
+  const files: Array<{ name: string; size: number; lastUsed: number }> = []
+  for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+    if (!entry.isFile() || proxyServerState.activeTempFiles.has(entry.name)) continue
+    const path = joinPath(dir, entry.name)
+    const stat = await fs.stat(path).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error
+    })
+    if (stat) {
+      const lastUsed = entry.name.endsWith(TEMP_FILE_EXT) ? 0 : Math.max(stat.atimeMs, stat.mtimeMs)
+      files.push({ name: entry.name, size: stat.size, lastUsed })
     }
   }
-  return totalSize
+  return files
+}
+
+export const getCacheSize = async () => (await listCacheFiles()).reduce((total, file) => total + file.size, 0)
+
+export const trimProxyCache = async (budgetBytes: number) => {
+  const files = await listCacheFiles()
+  let total = files.reduce((size, file) => size + file.size, 0)
+  if (total <= budgetBytes) return
+  files.sort((a, b) => a.lastUsed - b.lastUsed)
+  for (const file of files) {
+    if (proxyServerState.activeTempFiles.has(file.name)) continue
+    await fs.rm(joinPath(proxyServerState.cacheDir, file.name), { force: true })
+    total -= file.size
+    if (total <= budgetBytes) break
+  }
 }
 
 export const clearCache = async () => {
   const dir = proxyServerState.cacheDir
   const files = await fs.readdir(dir)
   for (const file of files) {
-    if (file.endsWith(TEMP_FILE_EXT)) continue
-    const filePath = joinPath(dir, file)
-    const stat = await fs.stat(filePath)
-    if (stat.isFile()) {
-      await fs.unlink(filePath)
-    } else {
-      await fs.rm(filePath, { recursive: true })
-    }
+    if (proxyServerState.activeTempFiles.has(file)) continue
+    await fs.rm(joinPath(dir, file), { recursive: true, force: true })
   }
 }
