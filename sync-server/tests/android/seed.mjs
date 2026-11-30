@@ -10,8 +10,8 @@ async function send(path, body, method = 'POST', credentials = {}) {
   if (!response.ok) throw Error(path + ': ' + data.error)
   return { data, cookie: response.headers.get('set-cookie')?.split(';')[0] }
 }
-const { cookie } = await send('/admin/api/login', { name: 'owner', password: 'Android-Local-QA-2026' })
-const code = async () => (await send('/admin/api/code', { minutes: 25 }, 'POST', { cookie })).data.code
+const { cookie } = await send('/login/api/login', { name: 'owner', password: 'Android-Local-QA-2026' })
+const code = async () => (await send('/login/api/code', { minutes: 25 }, 'POST', { cookie })).data.code
 const fixture = await send('/api/v1/pair', { code: await code(), name: 'QA fixture' })
 const headers = { authorization: 'Bearer ' + fixture.data.token }
 const song = { id: 'tx_1', name: '旧日海风', singer: '示例', interval: '00:30', isLocal: false,

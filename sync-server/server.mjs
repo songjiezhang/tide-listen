@@ -514,7 +514,7 @@ function requireAdmin(user) {
 function revokeUser(uid) {
   for (const table of ['sessions', 'devices', 'codes']) sql('DELETE FROM ' + table + ' WHERE uid=?').run(uid)
 }
-async function webAccount(req, res, path, method, adminPortal) {
+async function webAccount(req, res, path, method) {
   if (method !== 'GET' && req.headers.origin !== origin) fail(403, '请求来源无效')
   if (path === '/login' && method === 'POST') {
     throttle(req, 'login', 12, 600)
@@ -525,15 +525,11 @@ async function webAccount(req, res, path, method, adminPortal) {
     const expected = found?.password || '0'.repeat(32) + ':' + '0'.repeat(128)
     const candidate = await passwordHash(password, expected.split(':')[0])
     if (!timingSafeEqual(Buffer.from(candidate), Buffer.from(expected)) || !found) fail(401, '账号或密码错误')
-    if (Boolean(found.admin) !== adminPortal) {
-      fail(403, adminPortal ? '请在普通账号入口 /login 登录' : '请在管理员入口 /admin 登录')
-    }
     const token = random()
     sql('INSERT INTO sessions VALUES(?,?,?)').run(hash(token), found.id, now() + day)
-    return json(res, { account: found.name }, 200, { 'set-cookie': sessionCookie(token, day) })
+    return json(res, { account: found.name, admin: Boolean(found.admin) }, 200, { 'set-cookie': sessionCookie(token, day) })
   }
   const user = authenticate(req, false)
-  if (Boolean(user.admin) !== adminPortal) fail(401, '请在当前入口登录')
   if (method === 'GET' && path === '/account') {
     const users = user.admin ? sql('SELECT id,name,active FROM users ORDER BY id').all() : []
     const devices = user.admin
@@ -634,10 +630,8 @@ const staticAssets = {
   '/favicon.png': ['favicon.png', 'image/png'],
   '/login': ['admin.html', 'text/html; charset=utf-8'],
   '/login/': ['admin.html', 'text/html; charset=utf-8'],
-  '/admin': ['admin.html', 'text/html; charset=utf-8'],
-  '/admin/': ['admin.html', 'text/html; charset=utf-8'],
-  '/admin/site.css': ['site.css', 'text/css; charset=utf-8'],
-  '/admin/admin.js': ['admin.js', 'text/javascript; charset=utf-8'],
+  '/login/site.css': ['site.css', 'text/css; charset=utf-8'],
+  '/login/admin.js': ['admin.js', 'text/javascript; charset=utf-8'],
 }
 async function handler(req, res) {
   res.setHeader('cache-control', 'no-store')
@@ -647,14 +641,17 @@ async function handler(req, res) {
   const { pathname: path, searchParams } = new URL(req.url, origin)
   const method = req.method
   if (path === '/health' && method === 'GET') return json(res, { status: 'ok' })
-  if (path === '/' && method === 'GET') { res.writeHead(303, { location: '/login' }); return res.end() }
+  if ((path === '/' || path === '/admin' || path === '/admin/') && method === 'GET') {
+    res.writeHead(303, { location: '/login' })
+    return res.end()
+  }
   if (Object.hasOwn(staticAssets, path) && method === 'GET') {
     const [name, type] = staticAssets[path]
     res.writeHead(200, { 'content-type': type })
     return res.end(readFileSync(new URL(name, import.meta.url)))
   }
-  const portal = path.match(/^\/(login|admin)\/api(\/.*)$/)
-  if (portal) return webAccount(req, res, portal[2], method, portal[1] === 'admin')
+  const portal = path.match(/^\/login\/api(\/.*)$/)
+  if (portal) return webAccount(req, res, portal[1], method)
   if (path === '/api/v1/pair' && method === 'POST') {
     throttle(req, 'pair', 20, 600)
     return json(res, pair(await payload(req, 8192)), 201)

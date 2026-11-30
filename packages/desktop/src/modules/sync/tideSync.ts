@@ -5,17 +5,24 @@ import { hostname } from 'node:os'
 import { safeStorage } from 'electron'
 import { extensionEvent } from '@any-listen/app/modules/extension'
 import { LX_SOURCE_LOADER } from '@any-listen/common/command'
-import { getSyncWebDAVState, syncWebDAVEvent } from '@any-listen/app/modules/sync'
+import {
+  getSyncWebDAVState,
+  readWebDAVListSnapshot,
+  syncWebDAVEvent,
+  writeWebDAVListMigration,
+} from '@any-listen/app/modules/sync'
 import { applySyncedMusicList, onMusicListAction } from '@any-listen/app/modules/musicList'
 import { workers } from '@any-listen/app/modules/worker'
 
-import { appState, updateSetting } from '@/app'
+import { appState } from '@/app'
 
-import { runSyncWebDAV } from './index'
 import { mergeLibrary, sameValue } from './mergeLibrary'
 
 type Library = AnyListen.List.ListDataFull
 type Source = AnyListen.IPCSync.TideSource
+type StartMode = AnyListen.IPCSync.TideStartMode
+type MigrationDirection = AnyListen.IPCSync.TideMigrationDirection
+type MigrationMode = AnyListen.IPCSync.TideMigrationMode
 type Kind = 'lists' | 'sources'
 type Revisions = Partial<Record<Kind, number>>
 interface Snapshot<T> { revision: number; data: T | null }
@@ -33,8 +40,8 @@ interface Connection {
 }
 interface Preview {
   id: string
+  direction: MigrationDirection
   data: Library
-  backup: string
 }
 
 let connection: Connection | undefined
@@ -197,7 +204,6 @@ export async function startTideSync() {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') message = '读取配对凭据失败，请重新配对'
   }
-  if (connection?.started && appState.appSetting['sync.webdav.enable']) updateSetting({ 'sync.webdav.enable': false })
   onMusicListAction(async (action, isRemote) => {
     if (!isRemote && !(action.action === 'list_update' && action.data.sync)) queue('lists')
   })
@@ -216,12 +222,52 @@ export async function startTideSync() {
   }
 }
 
-async function syncLists(scope: Connection, migrating?: Library) {
+async function applyLocalLibrary(target: Library) {
+  for (let round = 0; round < 5; round++) {
+    const latest = await workers.dbService.getAllListData()
+    if (sameValue(latest, target)) return
+    if (await applySyncedMusicList(latest, target)) return
+  }
+  throw Error('本机歌单正在编辑，请稍后重试')
+}
+
+async function syncLists(scope: Connection, mode?: StartMode, migrating?: Library) {
+  if (mode === 'remote_to_local') {
+    const remote = await get<Library>(scope, 'lists')
+    if (!remote.data) throw Error('云端暂无歌单数据，请选择「本地覆盖云端」或「合并歌单」')
+    await applyLocalLibrary(remote.data)
+    base = remote.data
+    scope.listRevision = remote.revision
+    await save()
+    return
+  }
+  if (mode === 'local_to_remote') {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const remote = await get<Library>(scope, 'lists')
+      const local = await workers.dbService.getAllListData()
+      if (migrating && !sameValue(local, migrating)) throw Error('歌单已变更，请重新预览迁移')
+      let revision = remote.revision
+      if (!sameValue(local, remote.data)) {
+        try { revision = (await put(scope, 'lists', revision, local)).revision }
+        catch (error) {
+          if (error instanceof SyncError && error.status === 409) continue
+          throw error
+        }
+      }
+      base = local
+      scope.listRevision = revision
+      if (!sameValue(await workers.dbService.getAllListData(), local)) dirty.add('lists')
+      await save()
+      return
+    }
+    throw Error('歌单正在被其他设备修改，请稍后重试')
+  }
+  const mergeBase = mode === 'merge' ? undefined : base
   for (let attempt = 0; attempt < 5; attempt++) {
     const remote = await get<Library>(scope, 'lists')
     const local = await workers.dbService.getAllListData()
     if (migrating && !sameValue(local, migrating)) throw Error('歌单已变更，请重新预览迁移')
-    const merged = mergeLibrary(base, local, remote.data)
+    const merged = mergeLibrary(mergeBase, local, remote.data)
     let revision = remote.revision
     if (!sameValue(merged, remote.data)) {
       try { revision = (await put(scope, 'lists', revision, merged)).revision }
@@ -287,9 +333,45 @@ const state = (): AnyListen.IPCSync.TideState => ({
   sources: connection?.sources ?? false, message, pendingSources, pendingRevision,
 })
 
-async function finishWebDAV() {
+async function migrateToTide(scope: Connection, sourceData: Library, mode: MigrationMode) {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const remote = await get<Library>(scope, 'lists')
+    const target = mode === 'overwrite' || !remote.data
+      ? sourceData
+      : mergeLibrary(undefined, sourceData, remote.data)
+    let revision = remote.revision
+    if (!sameValue(target, remote.data)) {
+      try { revision = (await put(scope, 'lists', revision, target)).revision }
+      catch (error) {
+        if (error instanceof SyncError && error.status === 409) continue
+        throw error
+      }
+    }
+    await applyLocalLibrary(target)
+    base = target
+    scope.listRevision = revision
+    scope.started = true
+    await save()
+    return
+  }
+  throw Error('歌单正在被其他设备修改，请稍后重试')
+}
+
+function webdavConfig() {
+  const url = appState.appSetting['sync.webdav.url']
+  const username = appState.appSetting['sync.webdav.username']
+  const password = appState.appSetting['sync.webdav.password']
+  const path = appState.appSetting['sync.webdav.path']
+  if (!url || !username || !path) {
+    throw Error('请先在下方 WebDAV 设置中填写服务地址、用户名和存储目录')
+  }
+  return { url, username, password, path }
+}
+
+async function waitForWebDAVIdle() {
+  const current = getSyncWebDAVState()
+  if (current.status === 'idle' || current.status === 'error') return
   await new Promise<void>((resolve, reject) => {
-    let syncing = getSyncWebDAVState().status === 'syncing'
     const done = (error?: Error) => {
       clearTimeout(timeout)
       syncWebDAVEvent.off('statusChanged', change)
@@ -297,17 +379,27 @@ async function finishWebDAV() {
       else resolve()
     }
     const change = (status: AnyListen.IPCSync.SyncState['webdav']) => {
-      if (status.status === 'syncing') syncing = true
-      if (status.status === 'error') done(Error(status.error || 'WebDAV 同步失败'))
-      if (status.status === 'idle') done(syncing ? undefined : Error('WebDAV 同步繁忙，请稍后重试'))
+      if (status.status === 'idle' || status.status === 'error') done()
     }
     const timeout = setTimeout(() => done(Error('等待 WebDAV 同步超时')), 90000)
     syncWebDAVEvent.on('statusChanged', change)
-    const state = getSyncWebDAVState()
-    if (state.status === 'idle' || state.status === 'error') {
-      void runSyncWebDAV(async () => 'merge_local_remote', async () => 'cancel').catch(done)
-    }
+    const latest = getSyncWebDAVState()
+    if (latest.status === 'idle' || latest.status === 'error') done()
   })
+}
+
+function summarizeLists(data: Library) {
+  return [data.loveList, data.defaultList, ...data.userList].map(({ id, name, list }) => ({
+    name: id === 'love' ? '我喜欢' : id === 'default' ? '试听列表' : name,
+    count: list.length,
+  }))
+}
+
+async function writeBackup(prefix: string, data: Library) {
+  const file = join(appState.dataPath, 'sync-migration-backups', `${prefix}-${Date.now()}-${randomUUID().slice(0, 8)}.json`)
+  await fs.mkdir(dirname(file), { recursive: true })
+  await fs.writeFile(file, JSON.stringify({ songlist: { version: 1, data } }), { flag: 'wx', mode: 0o600 })
+  return file
 }
 
 async function operation(options: AnyListen.IPCSync.TideOptions): Promise<AnyListen.IPCSync.TideState> {
@@ -323,7 +415,8 @@ async function operation(options: AnyListen.IPCSync.TideOptions): Promise<AnyLis
       })
       connection = { ...paired, url, started: false, sources: false, sourcesTrusted: false }
       base = undefined
-      message = '已配对，请选择怎样同步现有歌单'
+      preview = undefined
+      message = '已配对，请选择首次同步方式'
       await save()
       break
     }
@@ -340,42 +433,55 @@ async function operation(options: AnyListen.IPCSync.TideOptions): Promise<AnyLis
       await save()
       break
     case 'preview': {
-      if (!scope || scope.started) throw Error('请先配对新的同步账号')
-      if (appState.appSetting['sync.webdav.url'] && appState.appSetting['sync.webdav.syncEnable.list']) {
-        await finishWebDAV()
+      if (!scope) throw Error('请先配对汐听同步服务')
+      const direction: MigrationDirection = options.direction ?? 'webdav_to_tide'
+      if (!['webdav_to_tide', 'tide_to_webdav'].includes(direction)) throw Error('迁移方向无效')
+      const webdav = webdavConfig()
+      if (direction === 'webdav_to_tide') {
+        const data = await readWebDAVListSnapshot(webdav)
+        if (!data) throw Error('WebDAV 远端暂无歌单数据')
+        preview = { id: randomUUID(), direction, data }
+        return { ...state(), preview: { id: preview.id, direction, lists: summarizeLists(data) } }
       }
-      const data = await workers.dbService.getAllListData()
-      const backup = join(appState.dataPath, 'sync-migration-backups', 'webdav-' + Date.now() + '.json')
-      preview = { id: randomUUID(), data, backup }
-      return {
-        ...state(), preview: {
-          id: preview.id,
-          lists: [data.loveList, data.defaultList, ...data.userList].map(({ id, name, list }) => ({
-            name: id === 'love' ? '我喜欢' : id === 'default' ? '试听列表' : name, count: list.length,
-          })),
-        },
-      }
+      const remote = await get<Library>(scope, 'lists')
+      if (!remote.data) throw Error('汐听同步云端暂无歌单数据')
+      preview = { id: randomUUID(), direction, data: remote.data }
+      return { ...state(), preview: { id: preview.id, direction, lists: summarizeLists(remote.data) } }
     }
     case 'start': {
       if (!scope || scope.started) throw Error('请先配对新的同步账号')
-      if (options.preview && preview?.id !== options.preview) throw Error('请重新预览迁移')
-      const migrating = options.preview ? preview : undefined
-      const syncWasOn = appState.appSetting['sync.webdav.enable']
-      if (syncWasOn) updateSetting({ 'sync.webdav.enable': false })
-      try {
-        if (migrating) {
-          await fs.mkdir(dirname(migrating.backup), { recursive: true })
-          await fs.writeFile(migrating.backup, JSON.stringify({ songlist: { version: 1, data: migrating.data } }), { flag: 'wx', mode: 0o600 })
-        }
-        await syncLists(scope, migrating?.data)
-      } catch (error) {
-        if (syncWasOn) updateSetting({ 'sync.webdav.enable': true })
-        throw error
-      }
+      const mode: StartMode = options.mode ?? 'merge'
+      if (!['merge', 'remote_to_local', 'local_to_remote'].includes(mode)) throw Error('同步方式无效')
+      await syncLists(scope, mode)
       scope.started = true
       preview = undefined
-      message = migrating ? '迁移完成。备份：' + migrating.backup : '歌单已同步'
+      message = mode === 'remote_to_local'
+        ? '已从云端覆盖到本地并开启同步'
+        : mode === 'local_to_remote'
+          ? '已从本地覆盖到云端并开启同步'
+          : '已合并歌单并开启同步'
       await save()
+      break
+    }
+    case 'migrate': {
+      if (!scope) throw Error('请先配对汐听同步服务')
+      if (preview?.id !== options.preview) throw Error('请重新预览迁移')
+      const mode: MigrationMode = options.mode ?? 'merge'
+      if (!['merge', 'overwrite'].includes(mode)) throw Error('迁移方式无效')
+      const migrating = preview
+      if (migrating.direction === 'webdav_to_tide') {
+        const backup = await writeBackup('webdav-to-tide', await workers.dbService.getAllListData())
+        await migrateToTide(scope, migrating.data, mode)
+        preview = undefined
+        message = `已从 WebDAV 迁移到汐听同步。备份：${backup}`
+        break
+      }
+      const webdav = webdavConfig()
+      await waitForWebDAVIdle()
+      const backup = await writeBackup('tide-to-webdav', await workers.dbService.getAllListData())
+      await writeWebDAVListMigration(webdav, migrating.data, mode)
+      preview = undefined
+      message = `已从汐听同步迁移到 WebDAV。备份：${backup}`
       break
     }
     case 'sources':

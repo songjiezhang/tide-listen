@@ -1,7 +1,6 @@
 const $ = (id) => document.getElementById(id)
 const status = (message = '') => { $('status').textContent = message }
-const adminPortal = /^\/admin\/?$/.test(location.pathname)
-const portal = adminPortal ? '/admin' : '/login'
+const portal = '/login'
 let account
 let tab = 'devices'
 let codeRefresh
@@ -112,6 +111,22 @@ function expiryValue(values) {
 
 const put = (kind, revision, data) => api(kind, 'PUT', { revision, data, operation: crypto.randomUUID() })
 
+async function copyText(text, fallbackNode, label) {
+  try {
+    await navigator.clipboard.writeText(text)
+    status(label + '已复制')
+  } catch {
+    if (fallbackNode) {
+      const range = document.createRange()
+      range.selectNodeContents(fallbackNode)
+      const selection = window.getSelection()
+      selection.removeAllRanges()
+      selection.addRange(range)
+    }
+    status('已选中' + label + '，请手动复制')
+  }
+}
+
 function drawCodes() {
   clearTimeout(codeRefresh)
   const panel = $('pairing-codes')
@@ -126,19 +141,7 @@ function drawCodes() {
     if (code.code) label.append(element('code', code.code))
     label.append(element('span', code.account + ' · ' + expiryLabel(code.expires), 'dim'))
     const actions = []
-    if (code.code) actions.push(button('复制配对码', async () => {
-      try {
-        await navigator.clipboard.writeText(code.code)
-        status('配对码已复制')
-      } catch {
-        const range = document.createRange()
-        range.selectNodeContents(label.querySelector('code'))
-        const selection = window.getSelection()
-        selection.removeAllRanges()
-        selection.addRange(range)
-        status('已选中配对码，请手动复制')
-      }
-    }))
+    if (code.code) actions.push(button('复制配对码', () => copyText(code.code, label.querySelector('code'), '配对码')))
     actions.push(button('作废', async () => {
       await api('revoke-code', 'POST', { id: code.id })
       await refreshCodes()
@@ -255,6 +258,68 @@ async function users() {
   defaults.append(config)
 }
 
+const platformLabels = { wy: '网易音乐', tx: '企鹅音乐', kg: '酷狗音乐', kw: '酷我音乐', mg: '咪咕音乐' }
+const sourceTypeLabels = { songlist: '歌单', topSongs: '排行榜', album: '专辑', search: '搜索' }
+
+function validHttpUrl(value) {
+  try {
+    const parsed = new URL(value)
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : ''
+  } catch {
+    return ''
+  }
+}
+
+function resolveOnlinePlaylistUrl(source, sourceType, syncId) {
+  const direct = validHttpUrl(syncId)
+  if (direct) return direct
+  if (sourceType === 'songlist') {
+    if (source === 'wy' && /^\d+$/.test(syncId)) return 'https://music.163.com/playlist?id=' + syncId
+    if (source === 'tx' && /^\d+$/.test(syncId)) return 'https://y.qq.com/n/ryqq/playlist/' + syncId
+    if (source === 'kg' && /^id_(\d+)$/.test(syncId)) return 'https://www.kugou.com/yy/special/single/' + syncId.slice(3) + '.html'
+    if (source === 'kw') {
+      const playlist = syncId.match(/^(?:digest-8__)?(\d+)$/)
+      if (playlist) return 'https://www.kuwo.cn/playlist_detail/' + playlist[1]
+      const album = syncId.match(/^digest-13__(\d+)$/)
+      if (album) return 'https://www.kuwo.cn/album_detail/' + album[1]
+    }
+    if (source === 'mg' && /^\d+$/.test(syncId)) return 'https://music.migu.cn/v3/music/playlist/' + syncId
+    return ''
+  }
+  if (sourceType === 'topSongs') {
+    if (source === 'wy' && /^\d+$/.test(syncId)) return 'https://music.163.com/discover/toplist?id=' + syncId
+    if (source === 'tx' && /^\d+$/.test(syncId)) return 'https://y.qq.com/n/ryqq/toplist/' + syncId
+    if (source === 'kg' && /^\d+$/.test(syncId)) return 'https://www.kugou.com/yy/rank/home/1-' + syncId + '.html'
+    return ''
+  }
+  if (sourceType === 'album') {
+    if (source === 'wy' && /^\d+$/.test(syncId)) return 'https://music.163.com/album?id=' + syncId
+    if (source === 'tx' && /^[A-Za-z0-9]+$/.test(syncId)) return 'https://y.qq.com/n/ryqq/albumDetail/' + syncId
+    return ''
+  }
+  return ''
+}
+
+function playlistLinkInfo(list) {
+  const meta = list?.meta
+  if (!meta || typeof meta !== 'object') return null
+  if (list.type === 'online') {
+    const raw = typeof meta.syncId === 'string' ? meta.syncId.trim() : ''
+    const syncId = raw.split('###')[0].trim()
+    if (!syncId) return null
+    const source = typeof meta.source === 'string' ? meta.source : ''
+    const sourceType = typeof meta.sourceType === 'string' ? meta.sourceType : 'songlist'
+    const label = [platformLabels[source] || source, sourceTypeLabels[sourceType] || '在线歌单'].filter(Boolean).join(' · ')
+    const url = resolveOnlinePlaylistUrl(source, sourceType, syncId)
+    return { label, value: url || syncId, isUrl: Boolean(url) }
+  }
+  if (list.type === 'remote' && typeof meta.url === 'string') {
+    const url = validHttpUrl(meta.url.trim())
+    if (url) return { label: '远程歌单', value: url, isUrl: true }
+  }
+  return null
+}
+
 async function lists() {
   const state = await api('lists')
   const panel = section('我的列表')
@@ -263,9 +328,31 @@ async function lists() {
   async function save() { await put('lists', state.revision, data); await load() }
   for (const list of [data.loveList, data.defaultList, ...data.userList]) {
     const label = list.id === 'love' ? '我喜欢' : list.id === 'default' ? '试听列表' : list.name
+    const linkInfo = playlistLinkInfo(list)
     const detail = element('details')
     detail.className = 'entry'
-    detail.append(element('summary', label + ' · ' + list.list.length + ' 首'))
+    detail.append(element('summary', label + ' · ' + list.list.length + ' 首' + (linkInfo ? ' · ' + linkInfo.label : '')))
+    if (linkInfo) {
+      const linkRow = element('div', '', 'row playlist-link')
+      const linkBox = element('div', '', 'playlist-link-value')
+      linkBox.append(element('span', (linkInfo.isUrl ? '歌单链接' : '歌单来源 ID') + ' · ' + linkInfo.label, 'dim'))
+      let valueNode
+      if (linkInfo.isUrl) {
+        const anchor = element('a', linkInfo.value)
+        anchor.href = linkInfo.value
+        anchor.target = '_blank'
+        anchor.rel = 'noopener noreferrer'
+        valueNode = anchor
+      } else {
+        valueNode = element('code', linkInfo.value)
+      }
+      linkBox.append(valueNode)
+      linkRow.append(linkBox, button(
+        linkInfo.isUrl ? '复制链接' : '复制 ID',
+        () => copyText(linkInfo.value, valueNode, linkInfo.isUrl ? '歌单链接' : '歌单来源 ID')
+      ))
+      detail.append(linkRow)
+    }
     if (list.type === 'general') {
       const form = element('form')
       field(form, '歌单名称', 'name', 'text', list.name).maxLength = 100
@@ -436,9 +523,7 @@ async function load(uid) {
   }
   if (expected !== accountLoad) return
   account = latest
-  const title = adminPortal
-    ? (account ? '同步管理' : '管理员登录')
-    : (account ? '我的同步' : '账号登录')
+  const title = account ? (account.admin ? '同步管理' : '我的同步') : '账号登录'
   $('page-title').textContent = title
   document.title = '汐听 · ' + title
   $('login').hidden = Boolean(account)

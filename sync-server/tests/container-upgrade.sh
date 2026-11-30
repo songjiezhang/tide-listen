@@ -64,13 +64,13 @@ YAML
 url=http://127.0.0.1:8474
 curl -fsS --retry 20 --retry-all-errors --retry-delay 1 --max-time 5 "$url/health" ||
   { "${compose[@]}" logs sync; exit 1; }
-curl -fsS -D "$fixture/headers" "$url/admin/api/login" \
+curl -fsS -D "$fixture/headers" "$url/login/api/login" \
   -H 'Origin: https://bind.example.com' -H 'Content-Type: application/json' \
   --data '{"name":"preserved-admin","password":"preserved-test-password-01"}' |
   jq -e '.account == "preserved-admin"'
 cookie="$(awk '/^[Ss]et-[Cc]ookie:/ {sub(/;.*/, "", $2); print $2}' "$fixture/headers")"
 test -n "$cookie"
-curl -fsS -H "Cookie: $cookie" "$url/admin/api/lists" |
+curl -fsS -H "Cookie: $cookie" "$url/login/api/lists" |
   jq -e '.revision == 7 and .data.userList[0].name == "Original playlist"'
 
 test "$(sudo sha256sum "$fixture/secrets/sources.key")" = "$key_digest"

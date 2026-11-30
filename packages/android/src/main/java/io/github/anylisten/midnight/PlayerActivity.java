@@ -305,7 +305,9 @@ public final class PlayerActivity extends Activity {
               "sourceUpdateStatus",
               sourceUpdateStatus,
               "dav",
-              !store.prefs.getString("dav", "").isEmpty(),
+              DavSync.enabled(store),
+              "davLastSync",
+              store.prefs.getLong("dav.lastSync", 0),
               "tide", TideSync.status(store),
               "syncConfigured", TideSync.configured(store),
               "lastSync",
@@ -658,11 +660,21 @@ public final class PlayerActivity extends Activity {
             .show();
         break;
       case "dav":
-        if (TideSync.enabled(store)) notice("请先断开汐听同步服务");
-        else davForm();
+        davForm();
+        break;
+      case "davDisconnect":
+        new AlertDialog.Builder(this)
+            .setMessage("断开本机的 WebDAV 同步？")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("断开", (dialog, which) ->
+                syncSettings("正在断开 WebDAV", () -> DavSync.disconnect(store)))
+            .show();
         break;
       case "tidePair":
         tidePairForm();
+        break;
+      case "tideStart":
+        confirmTideStart(arg);
         break;
       case "tideDisconnect":
         new AlertDialog.Builder(this)
@@ -677,6 +689,21 @@ public final class PlayerActivity extends Activity {
         break;
       case "tideApprove":
         approveTideSources();
+        break;
+      case "syncTide":
+        if (TideSync.enabled(store)) sync(true);
+        else if (TideSync.paired(store)) notice("请先选择首次同步方式");
+        else tidePairForm();
+        break;
+      case "syncDav":
+        if (DavSync.enabled(store)) syncDavNow();
+        else davForm();
+        break;
+      case "migrateWebdavToTide":
+        migrateSync(true);
+        break;
+      case "migrateTideToWebdav":
+        migrateSync(false);
         break;
       case "sync":
         if (TideSync.configured(store)) sync(true);
@@ -932,13 +959,66 @@ public final class PlayerActivity extends Activity {
   }
 
   private void tidePairForm() {
-    if (TideSync.enabled(store)) return;
+    if (TideSync.paired(store)) return;
     LinearLayout layout = form();
     EditText url = field(layout, "https://sync.example.com", "", InputType.TYPE_TEXT_VARIATION_URI | InputType.TYPE_CLASS_TEXT);
     EditText code = field(layout, "一次性配对码", "", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
     dialog("汐听同步服务", layout, "配对", () -> {
       String address = url.getText().toString(), pairingCode = code.getText().toString();
-      syncSettings("正在配对", () -> TideSync.pair(store, address, pairingCode));
+      runJob("正在配对", () -> TideSync.pairPending(store, address, pairingCode));
+    });
+  }
+
+  private void confirmTideStart(String mode) {
+    String prompt;
+    if ("remote_to_local".equals(mode)) prompt = "用云端歌单覆盖本机歌单，并开启汐听同步？本机现有歌单将被替换。";
+    else if ("local_to_remote".equals(mode)) prompt = "用本机歌单覆盖云端歌单，并开启汐听同步？云端现有歌单将被替换。";
+    else if ("merge".equals(mode)) prompt = "将本机歌单与云端歌单合并，并开启汐听同步？";
+    else return;
+    new AlertDialog.Builder(this)
+        .setTitle("首次同步方式")
+        .setMessage(prompt)
+        .setNegativeButton("取消", null)
+        .setPositiveButton("确定", (dialog, which) ->
+            syncSettings("正在同步歌单", () -> TideSync.start(store, mode)))
+        .show();
+  }
+
+  private void syncDavNow() {
+    runJob("正在同步 WebDAV", () -> {
+      String result = DavSync.sync(store);
+      main.post(() -> {
+        if (isDestroyed()) return;
+        if (TideSync.enabled(store) && store.desktop.pendingCount() > 0) scheduleSync(400);
+        transport();
+      });
+      return result;
+    });
+  }
+
+  private void migrateSync(boolean webdavToTide) {
+    if (!TideSync.paired(store)) {
+      notice("请先配对汐听同步服务");
+      return;
+    }
+    if (!DavSync.enabled(store)) {
+      notice("请先配置 WebDAV 同步");
+      return;
+    }
+    String title = webdavToTide ? "从 WebDAV 迁移到汐听同步" : "从汐听同步迁移到 WebDAV";
+    String[] choices = webdavToTide
+        ? new String[] {"合并迁移到汐听同步", "覆盖到汐听同步"}
+        : new String[] {"合并迁移到 WebDAV", "覆盖到 WebDAV"};
+    menu(title, choices, index -> {
+      boolean overwrite = index == 1;
+      syncSettings(webdavToTide ? "正在迁移到汐听同步" : "正在迁移到 WebDAV", () -> {
+        if (webdavToTide) {
+          JSONObject snapshot = DavSync.fetchRemoteSnapshot(store);
+          return TideSync.migrateFromWebdav(store, snapshot, overwrite);
+        }
+        JSONObject snapshot = TideSync.fetchRemoteSnapshot(store);
+        return DavSync.migrateFromTide(store, snapshot, overwrite);
+      });
     });
   }
 
@@ -1008,7 +1088,7 @@ public final class PlayerActivity extends Activity {
                     () -> {
                       if (isDestroyed()) return;
                       syncStatus = "";
-                      sync(true);
+                      syncDavNow();
                     });
                 return "";
               });

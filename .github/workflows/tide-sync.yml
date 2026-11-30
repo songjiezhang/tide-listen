@@ -43,10 +43,10 @@ jobs:
       - name: Verify first startup and persisted admin
         run: |
           curl --fail --silent http://127.0.0.1:8472/health
-          curl --fail --silent http://127.0.0.1:8472/admin | grep -q '同步服务'
+          curl --fail --silent http://127.0.0.1:8472/login | grep -q '同步服务'
           curl --fail --silent http://127.0.0.1:8472/favicon.png | cmp favicon.png -
           login() {
-            curl -sS http://127.0.0.1:8472/admin/api/login \
+            curl -sS http://127.0.0.1:8472/login/api/login \
               -H 'Origin: https://sync.example.com' -H 'Content-Type: application/json' \
               --data '{"name":"compose-admin","password":"compose-qa-password-2026"}'
           }
@@ -54,7 +54,7 @@ jobs:
           SYNC_ADMIN_USERNAME=replacement SYNC_ADMIN_PASSWORD=replacement-qa-password \
             docker compose up -d --no-build --wait
           login | jq -e '.account == "compose-admin"'
-          result="$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:8472/admin/api/login \
+          result="$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:8472/login/api/login \
             -H 'Origin: https://sync.example.com' -H 'Content-Type: application/json' \
             --data '{"name":"replacement","password":"replacement-qa-password"}')"
           test "$result" = 401
@@ -72,7 +72,7 @@ jobs:
             -p 127.0.0.1:8473:8472 tidelisten-sync:local
           curl -fsS --retry 20 --retry-all-errors --retry-delay 1 --max-time 5 \
             http://127.0.0.1:8473/health || { docker logs tide-run-ci; exit 1; }
-          curl -fsS http://127.0.0.1:8473/admin/api/login \
+          curl -fsS http://127.0.0.1:8473/login/api/login \
             -H 'Origin: https://direct.example.com' -H 'Content-Type: application/json' \
             --data '{"name":"run-admin","password":"direct-qa-password-2026"}' | jq -e '.account == "run-admin"'
       - run: docker run --rm --user node --volume "${PWD}:/suite:ro" --entrypoint node "$(docker compose images -q tide-sync)" /suite/test.mjs
@@ -103,7 +103,7 @@ jobs:
       cancel-in-progress: false
     env:
       IMAGE: docker.io/zjuzsj/tide-listen-server
-      VERSION: 2026.11.0002
+      VERSION: 2026.11.0003
     steps:
       - uses: actions/download-artifact@v4
         with:

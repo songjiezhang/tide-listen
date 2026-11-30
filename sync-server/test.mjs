@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { once } from 'node:events'
+import { runInNewContext } from 'node:vm'
 
 const folder = mkdtempSync(join(tmpdir(), 'tide-sync-'))
 const port = 17900 + Math.floor(Math.random() * 1000)
@@ -37,10 +38,10 @@ async function request(path, settings = {}) {
     cookie: response.headers.get('set-cookie')?.split(';')[0] }
 }
 const post = (path, body, options = {}) => request(path, { ...options, method: 'POST', body })
-const login = async (portal, name, password, status = 200) =>
-  (await post(portal + '/api/login', { name, password }, { status })).cookie
-const addCode = async (portal, cookie, body = {}) =>
-  (await post(portal + '/api/code', body, { cookie, status: 201 })).data
+const login = async (name, password, status = 200) =>
+  (await post('/login/api/login', { name, password }, { status })).cookie
+const addCode = async (cookie, body = {}) =>
+  (await post('/login/api/code', body, { cookie, status: 201 })).data
 const pair = async (code, name, status = 201) => (await post('/api/v1/pair', { code, name }, { status })).data
 const put = (kind, token, revision, data, status = 200, operation = randomUUID()) =>
   request('/api/v1/' + kind, { method: 'PUT', token, body: { revision, data, operation }, status })
@@ -48,10 +49,17 @@ const info = (token, kind) => request('/api/v1/' + kind, { token })
 const library = {
   defaultList: { id: 'default', name: 'default', type: 'default', meta: {}, list: [] },
   loveList: { id: 'love', name: 'love', type: 'default', meta: {}, list: [] },
-  userList: [{ id: 'commute', name: '沿海公路', type: 'general', meta: {}, list: [
-    { id: 'tx_1', name: '海潮', singer: '示例', meta: { source: 'tx' } },
-    { id: 'tx_2', name: '晚风', singer: '示例', meta: { source: 'tx' } },
-  ] }],
+  userList: [
+    { id: 'commute', name: '沿海公路', type: 'general', meta: {}, list: [
+      { id: 'tx_1', name: '海潮', singer: '示例', meta: { source: 'tx' } },
+      { id: 'tx_2', name: '晚风', singer: '示例', meta: { source: 'tx' } },
+    ] },
+    { id: 'online-1', name: '精选在线歌单', type: 'online', meta: {
+      extensionId: 'online-metadata', source: 'wy', sourceType: 'songlist', syncId: '2884035',
+    }, list: [
+      { id: 'wy_1', name: '星夜', singer: '示例', meta: { source: 'wy' } },
+    ] },
+  ],
 }
 try {
   let started = false
@@ -59,40 +67,77 @@ try {
     try { await request('/health'); started = true; break } catch { await sleep(100) }
   }
   assert(started)
-  const home = await fetch(url, { redirect: 'manual' })
-  assert.equal(home.status, 303)
-  assert.equal(home.headers.get('location'), '/login')
-  for (const portal of ['/login', '/admin']) {
-    const { data } = await request(portal)
-    assert.match(data, /汐听/)
-    assert.match(data, /rel="icon".*href="\/favicon\.png"/)
+  for (const redirectPath of ['/', '/admin', '/admin/']) {
+    const redirect = await fetch(url + redirectPath, { redirect: 'manual' })
+    assert.equal(redirect.status, 303, redirectPath)
+    assert.equal(redirect.headers.get('location'), '/login', redirectPath)
+  }
+  const { data: loginHtml } = await request('/login')
+  assert.match(loginHtml, /汐听/)
+  assert.match(loginHtml, /rel="icon".*href="\/favicon\.png"/)
+  assert.match(loginHtml, /href="\/login\/site\.css"/)
+  assert.match(loginHtml, /src="\/login\/admin\.js"/)
+  const { data: adminJs } = await request('/login/admin.js')
+  const helperStart = adminJs.indexOf('const platformLabels')
+  const helperEnd = adminJs.indexOf('async function lists()')
+  assert(helperStart >= 0 && helperEnd > helperStart, 'playlistLinkInfo helper present in admin.js')
+  const linkSandbox = { URL }
+  runInNewContext(adminJs.slice(helperStart, helperEnd) + '\nglobalThis.playlistLinkInfo = playlistLinkInfo;', linkSandbox)
+  for (const [sample, expectedValue, expectedIsUrl] of [
+    [{ type: 'online', meta: { source: 'wy', sourceType: 'songlist', syncId: '2884035' } }, 'https://music.163.com/playlist?id=2884035', true],
+    [{ type: 'online', meta: { source: 'wy', sourceType: 'topSongs', syncId: '19723756' } }, 'https://music.163.com/discover/toplist?id=19723756', true],
+    [{ type: 'online', meta: { source: 'wy', sourceType: 'album', syncId: '34567' } }, 'https://music.163.com/album?id=34567', true],
+    [{ type: 'online', meta: { source: 'wy', sourceType: 'search', syncId: '123456' } }, '123456', false],
+    [{ type: 'online', meta: { source: 'wy', sourceType: 'songlist', syncId: 'https://music.163.com/playlist?id=123###SECRET' } }, 'https://music.163.com/playlist?id=123', true],
+    [{ type: 'online', meta: { source: 'tx', sourceType: 'songlist', syncId: '9049708230' } }, 'https://y.qq.com/n/ryqq/playlist/9049708230', true],
+    [{ type: 'online', meta: { source: 'tx', sourceType: 'topSongs', syncId: '26' } }, 'https://y.qq.com/n/ryqq/toplist/26', true],
+    [{ type: 'online', meta: { source: 'tx', sourceType: 'album', syncId: '123456' } }, 'https://y.qq.com/n/ryqq/albumDetail/123456', true],
+    [{ type: 'online', meta: { source: 'tx', sourceType: 'album', syncId: '001ABC' } }, 'https://y.qq.com/n/ryqq/albumDetail/001ABC', true],
+    [{ type: 'online', meta: { source: 'kg', sourceType: 'songlist', syncId: 'id_12345' } }, 'https://www.kugou.com/yy/special/single/12345.html', true],
+    [{ type: 'online', meta: { source: 'kg', sourceType: 'songlist', syncId: '55667788' } }, '55667788', false],
+    [{ type: 'online', meta: { source: 'kg', sourceType: 'topSongs', syncId: '8888' } }, 'https://www.kugou.com/yy/rank/home/1-8888.html', true],
+    [{ type: 'online', meta: { source: 'kw', sourceType: 'songlist', syncId: 'digest-8__987654' } }, 'https://www.kuwo.cn/playlist_detail/987654', true],
+    [{ type: 'online', meta: { source: 'kw', sourceType: 'songlist', syncId: 'digest-13__456789' } }, 'https://www.kuwo.cn/album_detail/456789', true],
+    [{ type: 'online', meta: { source: 'mg', sourceType: 'songlist', syncId: '112233' } }, 'https://music.migu.cn/v3/music/playlist/112233', true],
+    [{ type: 'online', meta: { source: 'wy', sourceType: 'songlist', syncId: 'javascript:alert(1)' } }, 'javascript:alert(1)', false],
+    [{ type: 'remote', meta: { url: 'https://example.com/list.json' } }, 'https://example.com/list.json', true],
+    [{ type: 'general', meta: {} }, null, false],
+  ]) {
+    const resolved = linkSandbox.playlistLinkInfo(sample)
+    if (expectedValue === null) assert.equal(resolved, null)
+    else {
+      assert.equal(resolved.value, expectedValue, JSON.stringify(sample))
+      assert.equal(resolved.isUrl, expectedIsUrl, JSON.stringify(sample))
+    }
   }
   const favicon = await fetch(url + '/favicon.png')
   assert.equal(favicon.status, 200)
   assert.equal(favicon.headers.get('content-type'), 'image/png')
   assert.deepEqual(Buffer.from(await favicon.arrayBuffer()), readFileSync(new URL('./favicon.png', import.meta.url)))
-  await request('/admin/api/account', { status: 401 })
+  await request('/admin/api/account', { status: 404 })
+  await post('/admin/api/login', { name: 'owner', password: 'Test-Owner-Password-001' }, { status: 404 })
   await request('/login/api/account', { status: 401 })
 
   const ownerPassword = 'Test-Owner-Password-001'
   const memberPassword = 'Test-Member-Password-002'
-  await post('/admin/api/login', { name: 'owner', password: ownerPassword }, { status: 403, origin: 'http://invalid.example' })
-  const owner = await login('/admin', 'owner', ownerPassword)
-  await post('/admin/api/create-user', { name: 'member', password: memberPassword }, { cookie: owner, status: 201 })
-  const adminAccount = () => request('/admin/api/account', { cookie: owner })
+  await post('/login/api/login', { name: 'owner', password: ownerPassword }, { status: 403, origin: 'http://invalid.example' })
+  const owner = await login('owner', ownerPassword)
+  await post('/login/api/create-user', { name: 'member', password: memberPassword }, { cookie: owner, status: 201 })
+  const adminAccount = () => request('/login/api/account', { cookie: owner })
+  assert.equal((await adminAccount()).data.admin, true)
   const memberId = (await adminAccount()).data.users.find((user) => user.name === 'member').id
-  assert.equal(await login('/login', 'owner', ownerPassword, 403), undefined)
-  assert.equal(await login('/admin', 'member', memberPassword, 403), undefined)
-  const user = await login('/login', 'member', memberPassword)
-  assert.deepEqual((await request('/login/api/account', { cookie: user })).data.users, [])
-  await request('/admin/api/account', { cookie: user, status: 401 })
-  await request('/login/api/account', { cookie: owner, status: 401 })
+  const user = await login('member', memberPassword)
+  const userAccount = (await request('/login/api/account', { cookie: user })).data
+  assert.equal(userAccount.admin, false)
+  assert.deepEqual(userAccount.users, [])
   await post('/login/api/default-expiry', { expiry: { unit: 'never' } }, { cookie: user, status: 403 })
+  await post('/login/api/create-user', { name: 'other', password: memberPassword }, { cookie: user, status: 403 })
+  await post('/login/api/user-status', { uid: memberId, active: false }, { cookie: user, status: 403 })
 
   const db = new DatabaseSync(join(folder, 'sync.sqlite'))
   db.prepare('INSERT INTO settings VALUES(?,?)').run('pairMinutes', 27)
   assert.deepEqual((await adminAccount()).data.expiry, { unit: 'minutes', amount: 27 })
-  const desktopCode = await addCode('/admin', owner, { uid: memberId })
+  const desktopCode = await addCode(owner, { uid: memberId })
   const createdForMember = (await adminAccount()).data.codes.find((row) => row.code === desktopCode.code)
   assert.equal(createdForMember.uid, memberId)
   assert.equal(createdForMember.account, 'member')
@@ -105,7 +150,7 @@ try {
   assert.equal(desktop.account, 'member')
   assert(desktopCode.expires - Date.now() / 1000 > 26 * 60)
   await pair(desktopCode.code, 'Reuse', 400)
-  const expiring = await addCode('/admin', owner, { uid: memberId, minutes: 1 })
+  const expiring = await addCode(owner, { uid: memberId, minutes: 1 })
   db.prepare('UPDATE codes SET expires=0 WHERE code=?').run(createHash('sha256').update(expiring.code).digest('hex'))
   await pair(expiring.code, 'Expired', 400)
 
@@ -114,17 +159,17 @@ try {
     ['months', 28 * 86400, 31 * 86400], ['years', 365 * 86400, 366 * 86400],
   ]) {
     const before = Math.floor(Date.now() / 1000)
-    const { expires } = await addCode('/admin', owner, { expiry: { unit, amount: 1 } })
+    const { expires } = await addCode(owner, { expiry: { unit, amount: 1 } })
     const after = Math.floor(Date.now() / 1000)
     assert(expires >= before + min && expires <= after + max, 'expiry for ' + unit)
   }
   for (const expiry of [{ unit: 'weeks', amount: 1 }, { unit: 'days', amount: 0 }, { unit: 'hours', amount: 1.5 }]) {
-    await post('/admin/api/code', { expiry }, { cookie: owner, status: 400 })
+    await post('/login/api/code', { expiry }, { cookie: owner, status: 400 })
   }
   const newDefault = { unit: 'never' }
-  await post('/admin/api/default-expiry', { expiry: newDefault }, { cookie: owner })
+  await post('/login/api/default-expiry', { expiry: newDefault }, { cookie: owner })
   assert.deepEqual((await adminAccount()).data.expiry, newDefault)
-  const pending = await addCode('/login', user, { uid: (await adminAccount()).data.id })
+  const pending = await addCode(user, { uid: (await adminAccount()).data.id })
   assert.equal(pending.expires, null)
   const active = (await request('/login/api/account', { cookie: user })).data.codes
   assert.equal(active.length, 1)
@@ -135,19 +180,19 @@ try {
   const phone = await pair(pending.code, 'Android')
   await pair(pending.code, 'Reuse unlimited', 400)
 
-  const unneeded = await addCode('/login', user)
+  const unneeded = await addCode(user)
   const unused = (await request('/login/api/account', { cookie: user })).data.codes
   assert.equal(unused.length, 1)
   await post('/login/api/revoke-code', { id: unused[0].id }, { cookie: user })
   await pair(unneeded.code, 'Revoked code', 400)
   assert.equal(db.prepare('SELECT value FROM code_secrets WHERE code_id=?').get(unused[0].id), undefined)
-  const car = await pair((await addCode('/login', user, { expiry: { unit: 'hours', amount: 2 } })).code, 'Android-Car')
+  const car = await pair((await addCode(user, { expiry: { unit: 'hours', amount: 2 } })).code, 'Android-Car')
   assert.equal(phone.library, desktop.library)
   assert.equal((await info(car.token, 'lists')).data.revision, 0)
   await request('/api/v1/changes?lists=0', { status: 401 })
   await request('/api/v1/changes?lists=invalid', { token: car.token, status: 400 })
   assert.deepEqual((await info(car.token, 'changes?lists=-1')).data, { lists: 0 })
-  const wrongAccount = await pair((await addCode('/admin', owner)).code, 'Admin device')
+  const wrongAccount = await pair((await addCode(owner)).code, 'Admin device')
   const controller = new AbortController()
   const otherAccount = request('/api/v1/changes?lists=0', { token: wrongAccount.token, signal: controller.signal })
   const changing = info(car.token, 'changes?lists=0&sources=0')
@@ -162,12 +207,14 @@ try {
   assert.equal((await put('lists', desktop.token, 1, library)).data.revision, 1)
   assert.deepEqual((await info(phone.token, 'lists')).data.data, library)
   assert.deepEqual((await info(car.token, 'lists')).data.data, library)
+  const webLists = (await request('/login/api/lists', { cookie: user })).data.data
+  assert.equal(webLists.userList[1].meta.syncId, '2884035')
   const amended = structuredClone(library)
   amended.loveList.list.push(amended.userList[0].list[1])
   await put('lists', phone.token, 1, amended)
   await put('lists', car.token, 1, library, 409)
   assert.deepEqual((await info(car.token, 'lists')).data.data, amended)
-  assert.equal((await request('/admin/api/lists', { cookie: owner })).data.data, null)
+  assert.equal((await request('/login/api/lists', { cookie: owner })).data.data, null)
   const forbidden = [
     'file:///script.js', 'http://localhost/source.js', 'http://127.0.0.1/source.js',
     'http://[::1]/source.js', 'http://169.254.1.10/source.js', 'http://168.63.129.16/source.js',
@@ -195,10 +242,10 @@ try {
   db.close()
   await post('/login/api/revoke-device', { id: car.device }, { cookie: user })
   await request('/api/v1/lists', { token: car.token, status: 401 })
-  await post('/admin/api/user-status', { uid: memberId, active: false }, { cookie: owner })
+  await post('/login/api/user-status', { uid: memberId, active: false }, { cookie: owner })
   await request('/api/v1/lists', { token: desktop.token, status: 401 })
   await request('/login/api/account', { cookie: user, status: 401 })
-  console.log('PASS 登录及权限隔离、代用户配对、配对码加密与单次使用、按账号推送歌单和音源版本')
+  console.log('PASS 统一登录入口、权限隔离、歌单链接保留、代用户配对、配对码加密与单次使用、按账号推送歌单和音源版本')
 } finally {
   child.kill()
   await once(child, 'exit')

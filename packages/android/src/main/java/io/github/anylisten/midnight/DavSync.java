@@ -48,6 +48,19 @@ final class DavSync {
     return new String(c.doFinal(Base64.decode(s[1], Base64.DEFAULT)), StandardCharsets.UTF_8);
   }
 
+  static boolean enabled(android.content.SharedPreferences prefs) {
+    return !prefs.getString("dav", "").isEmpty() && prefs.getBoolean("dav.enabled", true);
+  }
+
+  static boolean enabled(MusicStore store) {
+    return enabled(store.prefs);
+  }
+
+  private static String davScope(MusicStore s) {
+    String address = s.prefs.getString("dav", "");
+    return address.isEmpty() ? "" : address + "\n" + s.prefs.getString("user", "");
+  }
+
   static synchronized void configure(MusicStore s, String url, String user, String password)
       throws Exception {
     HttpUrl base = HttpUrl.parse(url);
@@ -59,30 +72,104 @@ final class DavSync {
     String path = base.toString();
     if (!path.endsWith("/")) path += "/";
     s.desktop.loadCachedOnce();
+    String oldScope = davScope(s);
     android.content.SharedPreferences.Editor editor = s.prefs.edit();
-    if (!path.equals(s.prefs.getString("dav", "")) || !user.equals(s.prefs.getString("user", "")))
-      editor.remove("lastSync");
+    if (!path.equals(s.prefs.getString("dav", "")) || !user.equals(s.prefs.getString("user", ""))) {
+      s.desktop.clearDavShadowBase(oldScope);
+      editor.remove("dav.lastSync");
+      if (!TideSync.enabled(s)) editor.remove("lastSync");
+    }
     editor
         .putString("dav", path)
         .putString("user", user)
         .putString("password", protect(password))
+        .putBoolean("dav.enabled", true)
         .apply();
     s.desktop.loadCachedOnce();
+  }
+
+  static synchronized String disconnect(MusicStore s) throws Exception {
+    String oldScope = davScope(s);
+    if (!s.prefs.edit()
+        .remove("dav").remove("user").remove("password").remove("dav.enabled").remove("dav.lastSync")
+        .commit()) throw new IOException("未能移除 WebDAV 配置");
+    s.desktop.clearDavShadowBase(oldScope);
+    s.desktop.loadCachedOnce();
+    return "已断开 WebDAV 同步";
+  }
+
+  private static DavSync client(MusicStore store) throws Exception {
+    String base = store.prefs.getString("dav", ""), user = store.prefs.getString("user", "");
+    if (base.isEmpty() || !enabled(store)) throw new IOException("请先配置 WebDAV");
+    return new DavSync(
+        HttpUrl.get(base),
+        user.isEmpty() ? "" : Credentials.basic(user, password(store), StandardCharsets.UTF_8));
   }
 
   static String password(MusicStore s) throws Exception {
     return reveal(s.prefs.getString("password", ""));
   }
 
+  static synchronized JSONObject fetchRemoteSnapshot(MusicStore store) throws Exception {
+    DavSync dav = client(store);
+    Remote remote = dav.remote(store.desktop);
+    return remote == null ? null : new JSONObject(remote.raw);
+  }
+
+  static synchronized String migrateFromTide(MusicStore store, JSONObject tideSnapshot, boolean overwrite) throws Exception {
+    if (tideSnapshot == null) throw new IOException("汐听同步云端暂无歌单数据");
+    DavSync dav = client(store);
+    String lock = dav.lock();
+    try {
+      Remote remote = dav.remote(store.desktop);
+      JSONObject target = overwrite || remote == null
+          ? new JSONObject(tideSnapshot.toString())
+          : DesktopPlaylists.mergeLibraries(tideSnapshot, new JSONObject(remote.raw));
+      String next = DesktopPlaylists.serialized(target);
+      String key = remote != null && new JSONObject(next).toString().equals(new JSONObject(remote.raw).toString())
+          ? remote.key
+          : dav.writeSnapshot(store, remote, next);
+      long ts = System.currentTimeMillis();
+      store.prefs.edit().putLong("dav.lastSync", ts).apply();
+      if (!TideSync.enabled(store)) {
+        store.desktop.loadCachedOnce();
+        store.desktop.acceptRemote(next, key, 0);
+        store.prefs.edit().putLong("lastSync", ts).apply();
+      } else {
+        String currentLocal = DesktopPlaylists.serialized(store.desktop.currentSnapshot());
+        if (currentLocal.equals(next)) store.desktop.saveDavShadowBase(davScope(store), next);
+        else store.desktop.clearDavShadowBase(davScope(store));
+      }
+      return "已从汐听同步迁移到 WebDAV";
+    } finally {
+      dav.unlock(lock);
+    }
+  }
+
   static synchronized String sync(MusicStore store) throws Exception {
-    String base = store.prefs.getString("dav", ""), user = store.prefs.getString("user", "");
-    if (base.isEmpty()) throw new IOException("请先配置 WebDAV");
+    DavSync dav = client(store);
     DesktopPlaylists playlists = store.desktop;
     playlists.loadCachedOnce();
-    DavSync dav =
-        new DavSync(
-            HttpUrl.get(base),
-            user.isEmpty() ? "" : Credentials.basic(user, password(store), StandardCharsets.UTF_8));
+    if (TideSync.enabled(store)) {
+      String scope = davScope(store);
+      String lock = dav.lock();
+      try {
+        DesktopPlaylists.SnapshotState sampled = playlists.snapshotState();
+        JSONObject shadowBase = playlists.davShadowBase(scope);
+        Remote remote = dav.remote(playlists);
+        JSONObject remoteObj = remote == null ? null : new JSONObject(remote.raw);
+        JSONObject merged = DesktopPlaylists.mergeLibraries3Way(shadowBase, sampled.snapshot, remoteObj);
+        String next = DesktopPlaylists.serialized(merged);
+        if (remote == null || !new JSONObject(next).toString().equals(new JSONObject(remote.raw).toString())) {
+          dav.writeSnapshot(store, remote, next);
+        }
+        playlists.applyMergedOver(sampled, merged, scope, next);
+      } finally {
+        dav.unlock(lock);
+      }
+      store.prefs.edit().putLong("dav.lastSync", System.currentTimeMillis()).apply();
+      return "WebDAV 已同步";
+    }
     int count = playlists.pendingCount();
     if (count == 0) {
       Remote remote = dav.remote(playlists);
@@ -104,7 +191,8 @@ final class DavSync {
         throw writeError;
       }
     }
-    store.prefs.edit().putLong("lastSync", System.currentTimeMillis()).apply();
+    long ts = System.currentTimeMillis();
+    store.prefs.edit().putLong("lastSync", ts).putLong("dav.lastSync", ts).apply();
     return "WebDAV 已同步";
   }
 
@@ -182,6 +270,47 @@ final class DavSync {
     return new Remote(info, raw, key, etag);
   }
 
+  private String writeSnapshot(MusicStore store, Remote remote, String next) throws Exception {
+    if (remote == null) {
+      mkdir("list");
+      mkdir("list/snapshots");
+    }
+    String key = digest(next);
+    JSONArray history;
+    try (Response res = CLIENT.newCall(request("list/snapshot-list").build()).execute()) {
+      history = res.code() == 404 ? new JSONArray() : new JSONArray(decoded(res));
+    }
+    if (remote != null && history.length() == 0) history.put(remote.key);
+    JSONObject info =
+        remote == null ? MusicStore.obj("version", 1, "clients", new JSONObject()) : remote.info;
+    String device = store.prefs.getString("device", "");
+    info.getJSONObject("clients")
+        .put(
+            device,
+            MusicStore.obj("snapshotKey", key, "lastSyncTime", System.currentTimeMillis()));
+    info.put("latest", key);
+    put("list/snapshots/" + key, encoded(next), "", false);
+    JSONArray updated = new JSONArray().put(key);
+    for (int i = 0; i < history.length(); i++) {
+      String item = history.getString(i);
+      if (!key.equals(item)) updated.put(item);
+    }
+    put("list/snapshot-list", encoded(updated.toString()), "", false);
+    put(
+        "list/snapshot-info",
+        encoded(DesktopPlaylists.serialized(info)),
+        remote == null ? "" : remote.etag,
+        remote == null);
+    return key;
+  }
+
+  private void unlock(String lock) {
+    try (Response res = CLIENT.newCall(request(lock).delete().build()).execute()) {
+      // A disconnected device's lock will expire under the desktop protocol.
+    } catch (IOException ignored) {
+    }
+  }
+
   private void writeChanges(MusicStore store, int count) throws Exception {
     String lock = lock();
     try {
@@ -195,42 +324,10 @@ final class DavSync {
         playlists.acceptRemote(old, remote.key, count);
         return;
       }
-      if (remote == null) {
-        mkdir("list");
-        mkdir("list/snapshots");
-      }
-      String key = digest(next);
-      JSONArray history;
-      try (Response res = CLIENT.newCall(request("list/snapshot-list").build()).execute()) {
-        history = res.code() == 404 ? new JSONArray() : new JSONArray(decoded(res));
-      }
-      if (remote != null && history.length() == 0) history.put(remote.key);
-      JSONObject info =
-          remote == null ? MusicStore.obj("version", 1, "clients", new JSONObject()) : remote.info;
-      String device = store.prefs.getString("device", "");
-      info.getJSONObject("clients")
-          .put(
-              device,
-              MusicStore.obj("snapshotKey", key, "lastSyncTime", System.currentTimeMillis()));
-      info.put("latest", key);
-      put("list/snapshots/" + key, encoded(next), "", false);
-      JSONArray updated = new JSONArray().put(key);
-      for (int i = 0; i < history.length(); i++) {
-        String item = history.getString(i);
-        if (!key.equals(item)) updated.put(item);
-      }
-      put("list/snapshot-list", encoded(updated.toString()), "", false);
-      put(
-          "list/snapshot-info",
-          encoded(DesktopPlaylists.serialized(info)),
-          remote == null ? "" : remote.etag,
-          remote == null);
+      String key = writeSnapshot(store, remote, next);
       playlists.acceptRemote(next, key, count);
     } finally {
-      try (Response res = CLIENT.newCall(request(lock).delete().build()).execute()) {
-        // A disconnected device's lock will expire under the desktop protocol.
-      } catch (IOException ignored) {
-      }
+      unlock(lock);
     }
   }
 

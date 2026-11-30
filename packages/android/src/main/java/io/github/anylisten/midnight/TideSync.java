@@ -20,6 +20,7 @@ final class TideSync {
   private static final String TOKEN = "tide.token";
   private static final String ACCOUNT = "tide.account";
   private static final String LIBRARY = "tide.library";
+  private static final String STARTED = "tide.started";
   private static final String SOURCES = "tide.sources";
   private static final String SOURCE_REV = "tide.sourceRev";
   private static final String SOURCE_HASH = "tide.sourceHash";
@@ -42,21 +43,26 @@ final class TideSync {
     if (address.isEmpty() || token.isEmpty()) throw new IOException("请先配对汐听同步服务");
   }
 
-  static boolean enabled(MusicStore store) {
+  static boolean paired(MusicStore store) {
     return !store.prefs.getString(ADDRESS, "").isEmpty();
   }
 
+  static boolean enabled(MusicStore store) {
+    return paired(store) && store.prefs.getBoolean(STARTED, true);
+  }
+
   static boolean configured(MusicStore store) {
-    return enabled(store) || !store.prefs.getString("dav", "").isEmpty();
+    return enabled(store) || DavSync.enabled(store);
   }
 
   static String scope(android.content.SharedPreferences prefs) {
     String address = prefs.getString(ADDRESS, "");
-    return address.isEmpty() ? "" : "tide\n" + address + "\n" + prefs.getString(LIBRARY, "");
+    return address.isEmpty() || !prefs.getBoolean(STARTED, true)
+        ? "" : "tide\n" + address + "\n" + prefs.getString(LIBRARY, "");
   }
 
   static boolean sourcesEnabled(MusicStore store) {
-    return store.prefs.getBoolean(SOURCES, false);
+    return enabled(store) && store.prefs.getBoolean(SOURCES, false);
   }
 
   private static boolean sourcesTrusted(MusicStore store) {
@@ -75,6 +81,8 @@ final class TideSync {
     return obj(
         "address", store.prefs.getString(ADDRESS, ""),
         "account", store.prefs.getString(ACCOUNT, ""),
+        "paired", paired(store),
+        "started", enabled(store),
         "sources", store.prefs.getBoolean(SOURCES, false),
         "pending", review,
         "hasReview", review);
@@ -109,6 +117,7 @@ final class TideSync {
   }
 
   static Call watch(MusicStore store, ChangeListener listener) throws Exception {
+    if (!enabled(store)) throw new IOException("请先开启汐听同步");
     TideSync client = new TideSync(store);
     int lists = store.desktop.tideRevision();
     int sources = pending(store).optInt(0, store.prefs.getInt(SOURCE_REV, -1));
@@ -142,8 +151,16 @@ final class TideSync {
   }
 
   static String pair(MusicStore store, String input, String code) throws Exception {
+    return pairInternal(store, input, code, true);
+  }
+
+  static String pairPending(MusicStore store, String input, String code) throws Exception {
+    return pairInternal(store, input, code, false);
+  }
+
+  private static String pairInternal(MusicStore store, String input, String code, boolean startImmediately) throws Exception {
     synchronized (DavSync.class) {
-      if (enabled(store)) throw new IOException("请先断开当前同步账号");
+      if (paired(store)) throw new IOException("请先断开当前同步账号");
       String address = serverUrl(input);
       String name = "汐听 " + (BuildConfig.FLAVOR.equals("dashboard") ? "车机" : "Android") + " · " + android.os.Build.MODEL;
       JSONObject paired = request(address, "", "pair", "POST", obj("code", code, "name", name));
@@ -152,17 +169,116 @@ final class TideSync {
           .putString(TOKEN, DavSync.protect(paired.getString("token")))
           .putString(ACCOUNT, paired.getString("account"))
           .putString(LIBRARY, paired.getString("library"))
+          .putBoolean(STARTED, startImmediately)
           .remove("lastSync")
           .commit()) throw new IOException("设备凭据未能保存");
-      store.desktop.loadCachedOnce();
-      return "配对成功";
+      if (startImmediately) store.desktop.loadCachedOnce();
+      return startImmediately ? "配对成功" : "已配对，请选择首次同步方式";
+    }
+  }
+
+  static String start(MusicStore store, String mode) throws Exception {
+    synchronized (DavSync.class) {
+      if (!paired(store)) throw new IOException("请先配对汐听同步服务");
+      if (enabled(store)) return "汐听同步已开启";
+      if (!"remote_to_local".equals(mode) && !"local_to_remote".equals(mode) && !"merge".equals(mode)) {
+        throw new IOException("同步方式无效");
+      }
+      DesktopPlaylists.SnapshotState sampled = store.desktop.snapshotState();
+      TideSync client = new TideSync(store);
+      if ("remote_to_local".equals(mode)) {
+        JSONObject snapshot = client.get("lists");
+        int revision = snapshot.getInt("revision");
+        JSONObject remoteData = snapshot.optJSONObject("data");
+        if (remoteData == null) throw new IOException("云端暂无歌单数据，请选择「本地覆盖云端」或「合并歌单」");
+        activateWithSnapshot(store, serialized(remoteData), revision, null, null);
+        return "已从云端覆盖到本地并开启同步";
+      }
+      for (int attempt = 0; attempt < 5; attempt++) {
+        JSONObject snapshot = client.get("lists");
+        int revision = snapshot.getInt("revision");
+        JSONObject remoteData = snapshot.optJSONObject("data");
+        JSONObject target = "local_to_remote".equals(mode) || remoteData == null
+            ? sampled.snapshot : DesktopPlaylists.mergeLibraries(sampled.snapshot, remoteData);
+        String targetRaw = serialized(target);
+        String remoteRaw = remoteData == null ? "" : serialized(remoteData);
+        try {
+          if (!remoteRaw.equals(targetRaw)) revision = client.put("lists", revision, target);
+          activateWithSnapshot(store, targetRaw, revision, sampled, target);
+          return "local_to_remote".equals(mode) ? "已从本地覆盖到云端并开启同步" : "已合并歌单并开启同步";
+        } catch (Conflict conflict) {
+          continue;
+        }
+      }
+      throw new IOException("歌单正在被其他设备修改，请稍后重试");
+    }
+  }
+
+  private static void activateWithSnapshot(
+      MusicStore store, String raw, int revision, DesktopPlaylists.SnapshotState sampled, JSONObject target)
+      throws Exception {
+    synchronized (store.desktop) {
+      JSONObject carryOver = null;
+      if (sampled != null && target != null) {
+        DesktopPlaylists.SnapshotState latest = store.desktop.snapshotState();
+        if (latest.scope.equals(sampled.scope) && latest.version != sampled.version) {
+          carryOver = DesktopPlaylists.mergeLibraries3Way(sampled.snapshot, latest.snapshot, target);
+        }
+      }
+      boolean previous = store.prefs.getBoolean(STARTED, false);
+      if (!store.prefs.edit().putBoolean(STARTED, true).commit()) throw new IOException("无法保存同步状态");
+      try {
+        store.desktop.loadCachedOnce();
+        store.desktop.acceptRemote(raw, Integer.toString(revision), 0);
+        if (carryOver != null && !serialized(carryOver).equals(raw)) {
+          store.desktop.replaceLocal(carryOver);
+        }
+        store.prefs.edit().putLong("lastSync", System.currentTimeMillis()).apply();
+      } catch (Exception error) {
+        store.prefs.edit().putBoolean(STARTED, previous).commit();
+        try { store.desktop.loadCachedOnce(); } catch (Exception ignored) {}
+        throw error;
+      }
+    }
+  }
+
+  static JSONObject fetchRemoteSnapshot(MusicStore store) throws Exception {
+    synchronized (DavSync.class) {
+      if (!paired(store)) throw new IOException("请先配对汐听同步服务");
+      return new TideSync(store).get("lists").optJSONObject("data");
+    }
+  }
+
+  static String migrateFromWebdav(MusicStore store, JSONObject webdavSnapshot, boolean overwrite) throws Exception {
+    synchronized (DavSync.class) {
+      if (!paired(store)) throw new IOException("请先配对汐听同步服务");
+      if (webdavSnapshot == null) throw new IOException("WebDAV 远端暂无歌单数据");
+      TideSync client = new TideSync(store);
+      for (int attempt = 0; attempt < 5; attempt++) {
+        JSONObject snapshot = client.get("lists");
+        int revision = snapshot.getInt("revision");
+        JSONObject remoteData = snapshot.optJSONObject("data");
+        JSONObject target = overwrite || remoteData == null
+            ? new JSONObject(webdavSnapshot.toString())
+            : DesktopPlaylists.mergeLibraries(webdavSnapshot, remoteData);
+        String targetRaw = serialized(target);
+        String remoteRaw = remoteData == null ? "" : serialized(remoteData);
+        try {
+          if (!remoteRaw.equals(targetRaw)) revision = client.put("lists", revision, target);
+          activateWithSnapshot(store, targetRaw, revision, null, null);
+          return "已从 WebDAV 迁移到汐听同步";
+        } catch (Conflict conflict) {
+          continue;
+        }
+      }
+      throw new IOException("歌单正在被其他设备修改，请稍后重试");
     }
   }
 
   static String disconnect(MusicStore store) throws Exception {
     synchronized (DavSync.class) {
       if (!store.prefs.edit()
-          .remove(ADDRESS).remove(TOKEN).remove(ACCOUNT).remove(LIBRARY)
+          .remove(ADDRESS).remove(TOKEN).remove(ACCOUNT).remove(LIBRARY).remove(STARTED)
           .remove(SOURCES).remove(SOURCE_TRUSTED).remove(SOURCE_REV).remove(SOURCE_HASH).remove(PENDING)
           .remove("lastSync").commit()) throw new IOException("未能移除本地凭据");
       store.desktop.loadCachedOnce();

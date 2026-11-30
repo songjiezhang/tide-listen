@@ -97,7 +97,7 @@ const createUserListDataObj = (listData: AnyListen.List.ListDataFull | null): Us
   return userListDataObj
 }
 
-const mergeList = (
+export const mergeList = (
   sourceListData: AnyListen.List.ListDataFull,
   targetListData: AnyListen.List.ListDataFull,
   addMusicLocationType: AnyListen.AddMusicLocationType

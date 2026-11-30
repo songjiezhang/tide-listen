@@ -17,6 +17,20 @@ final class DesktopPlaylists {
   private String scope;
   private String revision = "", raw = "";
   private JSONArray pending = new JSONArray();
+  private long version = 0;
+  private final Map<String, String> committedDavShadow = new HashMap<>();
+
+  static final class SnapshotState {
+    final String scope;
+    final long version;
+    final JSONObject snapshot;
+
+    SnapshotState(String scope, long version, JSONObject snapshot) {
+      this.scope = scope;
+      this.version = version;
+      this.snapshot = snapshot;
+    }
+  }
 
   private static final class View {
     final JSONObject full;
@@ -98,6 +112,7 @@ final class DesktopPlaylists {
   private String account() {
     String tide = TideSync.scope(settings);
     if (!tide.isEmpty()) return tide;
+    if (!DavSync.enabled(settings)) return "";
     String address = settings.getString("dav", "");
     if (address.isEmpty()) return "";
     return address + "\n" + settings.getString("user", "");
@@ -134,6 +149,7 @@ final class DesktopPlaylists {
       revision = snapshotKey;
       pending = edits;
       view = parsed;
+      version++;
       loaded = true;
     }
     if (!cache.getBoolean("migrated-legacy", false)) {
@@ -212,7 +228,15 @@ final class DesktopPlaylists {
   }
 
   private static void apply(JSONObject full, JSONObject edit) throws JSONException {
-    String id = edit.getString("listId"), action = edit.getString("action");
+    String action = edit.getString("action");
+    if ("replace".equals(action)) {
+      JSONObject snap = edit.getJSONObject("snapshot");
+      full.put("defaultList", new JSONObject(snap.getJSONObject("defaultList").toString()));
+      full.put("loveList", new JSONObject(snap.getJSONObject("loveList").toString()));
+      full.put("userList", new JSONArray(snap.getJSONArray("userList").toString()));
+      return;
+    }
+    String id = edit.getString("listId");
     JSONObject list = find(full, id);
     if ("create".equals(action)) {
       if (list == null)
@@ -303,6 +327,7 @@ final class DesktopPlaylists {
     revision = snapshotKey;
     pending = edits;
     view = next;
+    version++;
   }
 
   synchronized void acceptRemote(String snapshot, String snapshotKey, int acknowledged)
@@ -337,6 +362,278 @@ final class DesktopPlaylists {
     for (int i = 0; i < count; i++) apply(full, pending.getJSONObject(i));
     new View(store, full);
     return serialized(full);
+  }
+
+  synchronized SnapshotState snapshotState() throws Exception {
+    loadCachedOnce();
+    return new SnapshotState(scope, version, new JSONObject(view.full.toString()));
+  }
+
+  synchronized JSONObject currentSnapshot() throws Exception {
+    loadCachedOnce();
+    return new JSONObject(view.full.toString());
+  }
+
+  synchronized void replaceLocal(JSONObject next) throws Exception {
+    loadCachedOnce();
+    JSONObject copy = new JSONObject(next.toString());
+    new View(store, copy);
+    enqueue(obj("action", "replace", "listId", "", "snapshot", copy));
+  }
+
+  synchronized void applyMergedOver(
+      SnapshotState sampled, JSONObject merged, String davScope, String shadowSnapshot)
+      throws Exception {
+    loadCachedOnce();
+    JSONObject current = new JSONObject(view.full.toString());
+    JSONObject target = scope.equals(sampled.scope) && version != sampled.version
+        ? mergeLibraries3Way(sampled.snapshot, current, merged)
+        : new JSONObject(merged.toString());
+    SharedPreferences.Editor write = cache.edit();
+    if (davScope != null && !davScope.isEmpty() && shadowSnapshot != null) {
+      write.putString(shadowKey(davScope), shadowSnapshot);
+    }
+    if (!serialized(current).equals(serialized(target))) {
+      new View(store, target);
+      JSONArray nextPending = new JSONArray(pending.toString())
+          .put(obj("action", "replace", "listId", "", "snapshot", target));
+      save(raw, revision, nextPending, write);
+    } else if (!write.commit()) {
+      throw new IOException("同步基线未能保存到设备");
+    }
+    if (davScope != null && !davScope.isEmpty() && shadowSnapshot != null) {
+      committedDavShadow.put(davScope, shadowSnapshot);
+    }
+  }
+
+  private static String shadowKey(String davScope) {
+    return "dav-shadow-" + okio.ByteString.encodeUtf8(davScope).sha256().hex();
+  }
+
+  synchronized JSONObject davShadowBase(String davScope) throws JSONException {
+    if (davScope == null || davScope.isEmpty()) return null;
+    String stored = committedDavShadow.get(davScope);
+    if (stored == null) {
+      stored = cache.getString(shadowKey(davScope), "");
+      committedDavShadow.put(davScope, stored);
+    }
+    return stored.isEmpty() ? null : new JSONObject(stored);
+  }
+
+  synchronized void saveDavShadowBase(String davScope, String snapshot) {
+    if (davScope == null || davScope.isEmpty() || snapshot == null) return;
+    if (cache.edit().putString(shadowKey(davScope), snapshot).commit()) {
+      committedDavShadow.put(davScope, snapshot);
+    }
+  }
+
+  synchronized void clearDavShadowBase(String davScope) {
+    if (davScope == null || davScope.isEmpty()) return;
+    cache.edit().remove(shadowKey(davScope)).commit();
+    committedDavShadow.put(davScope, "");
+  }
+
+  private static JSONObject mergePlaylist(JSONObject first, JSONObject second) throws JSONException {
+    JSONObject merged = new JSONObject(first.toString());
+    String type = merged.optString("type");
+    if ("online".equals(type)) {
+      if ("online".equals(second.optString("type"))) {
+        long firstSync = merged.optJSONObject("meta") == null ? 0 : merged.getJSONObject("meta").optLong("syncTime");
+        long secondSync = second.optJSONObject("meta") == null ? 0 : second.getJSONObject("meta").optLong("syncTime");
+        if (secondSync > firstSync) return new JSONObject(second.toString());
+      }
+      return merged;
+    }
+    JSONArray rows = merged.getJSONArray("list");
+    Set<String> seen = new HashSet<>();
+    for (int i = 0; i < rows.length(); i++) seen.add(rows.getJSONObject(i).getString("id"));
+    JSONArray extra = second.getJSONArray("list");
+    for (int i = 0; i < extra.length(); i++) {
+      JSONObject song = extra.getJSONObject(i);
+      if (seen.add(song.getString("id"))) rows.put(new JSONObject(song.toString()));
+    }
+    JSONObject meta = merged.optJSONObject("meta");
+    if (meta != null) meta.put("songCount", rows.length());
+    return merged;
+  }
+
+  static JSONObject mergeLibraries(JSONObject primary, JSONObject secondary) throws JSONException {
+    if (secondary == null) return new JSONObject(primary.toString());
+    if (primary == null) return new JSONObject(secondary.toString());
+    JSONObject merged = new JSONObject(primary.toString());
+    merged.put("defaultList", mergePlaylist(primary.getJSONObject("defaultList"), secondary.getJSONObject("defaultList")));
+    merged.put("loveList", mergePlaylist(primary.getJSONObject("loveList"), secondary.getJSONObject("loveList")));
+    JSONArray primaryUsers = primary.getJSONArray("userList");
+    JSONArray secondaryUsers = secondary.getJSONArray("userList");
+    Map<String, JSONObject> secondaryById = new LinkedHashMap<>();
+    for (int i = 0; i < secondaryUsers.length(); i++) {
+      JSONObject row = secondaryUsers.getJSONObject(i);
+      secondaryById.put(row.getString("id"), row);
+    }
+    JSONArray userList = new JSONArray();
+    Set<String> seenLists = new HashSet<>();
+    for (int i = 0; i < primaryUsers.length(); i++) {
+      JSONObject row = primaryUsers.getJSONObject(i);
+      String listId = row.getString("id");
+      seenLists.add(listId);
+      JSONObject other = secondaryById.get(listId);
+      userList.put(other == null ? new JSONObject(row.toString()) : mergePlaylist(row, other));
+    }
+    for (int i = 0; i < secondaryUsers.length(); i++) {
+      JSONObject row = secondaryUsers.getJSONObject(i);
+      if (seenLists.add(row.getString("id"))) userList.put(new JSONObject(row.toString()));
+    }
+    merged.put("userList", userList);
+    return merged;
+  }
+
+  private static Map<String, JSONObject> indexById(JSONArray rows) throws JSONException {
+    Map<String, JSONObject> map = new LinkedHashMap<>();
+    if (rows == null) return map;
+    for (int i = 0; i < rows.length(); i++) {
+      JSONObject row = rows.getJSONObject(i);
+      map.put(row.getString("id"), row);
+    }
+    return map;
+  }
+
+  private static List<String> commonOrder(JSONArray rows, Set<String> common) throws JSONException {
+    List<String> order = new ArrayList<>();
+    if (rows == null) return order;
+    for (int i = 0; i < rows.length(); i++) {
+      String id = rows.getJSONObject(i).getString("id");
+      if (common.contains(id)) order.add(id);
+    }
+    return order;
+  }
+
+  private static JSONObject mergePlaylist3Way(JSONObject base, JSONObject local, JSONObject remote)
+      throws JSONException {
+    if (base != null && serialized(local).equals(serialized(base))) return new JSONObject(remote.toString());
+    if (base != null && serialized(remote).equals(serialized(base))) return new JSONObject(local.toString());
+    if ("online".equals(local.optString("type")) || "online".equals(remote.optString("type"))) {
+      if ("online".equals(local.optString("type")) && "online".equals(remote.optString("type"))) {
+        long localSync = local.optJSONObject("meta") == null ? 0 : local.getJSONObject("meta").optLong("syncTime");
+        long remoteSync = remote.optJSONObject("meta") == null ? 0 : remote.getJSONObject("meta").optLong("syncTime");
+        return new JSONObject((localSync >= remoteSync ? local : remote).toString());
+      }
+      boolean localTypeChanged = base != null && !local.optString("type").equals(base.optString("type"));
+      return new JSONObject((localTypeChanged ? local : remote).toString());
+    }
+    JSONArray mergedSongs = mergeRows3Way(
+        base == null ? null : base.getJSONArray("list"),
+        local.getJSONArray("list"),
+        remote.getJSONArray("list"),
+        false);
+    JSONObject out = new JSONObject(remote.toString());
+    if (base != null) {
+      if (!local.optString("name").equals(base.optString("name"))) out.put("name", local.optString("name"));
+      if (!local.optString("type").equals(base.optString("type"))) out.put("type", local.optString("type"));
+      Object baseParent = base.opt("parentId"), localParent = local.opt("parentId");
+      if (!Objects.equals(baseParent, localParent)) out.put("parentId", localParent == null ? JSONObject.NULL : localParent);
+      JSONObject baseMeta = base.optJSONObject("meta");
+      JSONObject localMeta = local.optJSONObject("meta");
+      JSONObject outMeta = out.optJSONObject("meta");
+      if (localMeta != null && outMeta != null) {
+        Iterator<String> keys = localMeta.keys();
+        while (keys.hasNext()) {
+          String k = keys.next();
+          Object lv = localMeta.opt(k);
+          Object bv = baseMeta == null ? null : baseMeta.opt(k);
+          if (!String.valueOf(lv).equals(String.valueOf(bv))) outMeta.put(k, lv);
+        }
+      }
+    }
+    out.put("list", mergedSongs);
+    JSONObject outMeta = out.optJSONObject("meta");
+    if (outMeta != null) outMeta.put("songCount", mergedSongs.length());
+    return out;
+  }
+
+  private static JSONArray mergeRows3Way(
+      JSONArray baseRows, JSONArray localRows, JSONArray remoteRows, boolean playlists)
+      throws JSONException {
+    Map<String, JSONObject> before = indexById(baseRows);
+    Map<String, JSONObject> here = indexById(localRows);
+    Map<String, JSONObject> there = indexById(remoteRows);
+    Map<String, JSONObject> resolved = new HashMap<>();
+    Set<String> allIds = new LinkedHashSet<>();
+    allIds.addAll(here.keySet());
+    allIds.addAll(there.keySet());
+    for (String id : allIds) {
+      JSONObject old = before.get(id), l = here.get(id), r = there.get(id);
+      if (l == null) {
+        if (old == null && r != null) resolved.put(id, new JSONObject(r.toString()));
+      } else if (r == null) {
+        if (old == null) resolved.put(id, new JSONObject(l.toString()));
+      } else if (playlists) {
+        resolved.put(id, mergePlaylist3Way(old, l, r));
+      } else {
+        boolean localChanged = old != null && !serialized(old).equals(serialized(l));
+        resolved.put(id, new JSONObject((localChanged ? l : r).toString()));
+      }
+    }
+    Set<String> common = new HashSet<>();
+    for (String id : before.keySet()) {
+      if (here.containsKey(id) && there.containsKey(id)) common.add(id);
+    }
+    boolean localOrderChanged = !commonOrder(baseRows, common).equals(commonOrder(localRows, common));
+    JSONArray primary = localOrderChanged || before.isEmpty() ? localRows : remoteRows;
+    JSONArray secondary = primary == localRows ? remoteRows : localRows;
+    List<String> keys = new ArrayList<>();
+    Set<String> included = new HashSet<>();
+    if (primary != null) {
+      for (int i = 0; i < primary.length(); i++) {
+        String id = primary.getJSONObject(i).getString("id");
+        if (resolved.containsKey(id) && included.add(id)) keys.add(id);
+      }
+    }
+    String anchor = null;
+    if (secondary != null) {
+      for (int i = 0; i < secondary.length(); i++) {
+        String id = secondary.getJSONObject(i).getString("id");
+        if (included.contains(id)) {
+          anchor = id;
+        } else if (resolved.containsKey(id)) {
+          int pos = anchor == null ? 0 : keys.indexOf(anchor) + 1;
+          keys.add(pos, id);
+          included.add(id);
+          anchor = id;
+        }
+      }
+    }
+    JSONArray result = new JSONArray();
+    for (String id : keys) result.put(resolved.get(id));
+    return result;
+  }
+
+  static JSONObject mergeLibraries3Way(JSONObject base, JSONObject local, JSONObject remote)
+      throws JSONException {
+    if (remote == null) return new JSONObject(local.toString());
+    if (base == null) return mergeLibraries(local, remote);
+    if (serialized(local).equals(serialized(base))) return new JSONObject(remote.toString());
+    if (serialized(remote).equals(serialized(base))) return new JSONObject(local.toString());
+    JSONObject merged = new JSONObject();
+    merged.put(
+        "defaultList",
+        mergePlaylist3Way(
+            base.getJSONObject("defaultList"),
+            local.getJSONObject("defaultList"),
+            remote.getJSONObject("defaultList")));
+    merged.put(
+        "loveList",
+        mergePlaylist3Way(
+            base.getJSONObject("loveList"),
+            local.getJSONObject("loveList"),
+            remote.getJSONObject("loveList")));
+    merged.put(
+        "userList",
+        mergeRows3Way(
+            base.getJSONArray("userList"),
+            local.getJSONArray("userList"),
+            remote.getJSONArray("userList"),
+            true));
+    return merged;
   }
 
   private synchronized void enqueue(JSONObject edit) throws Exception {

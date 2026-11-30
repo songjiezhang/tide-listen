@@ -9,17 +9,17 @@ import {
 
 import { appEvent, appState } from '@/app'
 
-import { isTideSyncActive, startTideSync } from './tideSync'
+import { startTideSync } from './tideSync'
 
 const init = (immediately?: boolean) => {
-  if (!isTideSyncActive() && appState.appSetting['sync.webdav.enable']) {
+  if (appState.appSetting['sync.webdav.enable']) {
     runWebDAVSyncTask(immediately)
   } else {
     cancelWebDAVSyncTask()
   }
 }
 export const initSync = async () => {
-  appEvent.on('updated_config', (keys, settings) => {
+  appEvent.on('updated_config', (keys) => {
     if (keys.includes('sync.webdav.enable')) {
       init()
     }
@@ -34,7 +34,6 @@ export const runSyncWebDAV = async (
   getListMergeMode: SyncWebDAVOptions['getListMergeMode'],
   getDislikeMergeMode: SyncWebDAVOptions['getDislikeMergeMode']
 ) => {
-  if (isTideSyncActive()) throw Error('请先断开汐听同步服务')
   return runSyncWebDAVOriginal(
     {
       url: appState.appSetting['sync.webdav.url'],

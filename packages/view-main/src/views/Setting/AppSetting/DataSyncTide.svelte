@@ -32,11 +32,28 @@
       info = next
       if (options.action === 'pair') code = ''
       if (options.action === 'preview') migration = next.preview
-      if (options.action === 'start' || options.action === 'disconnect') migration = undefined
+      if (options.action === 'start' || options.action === 'migrate' || options.action === 'disconnect') migration = undefined
     } catch (error) {
       feedback = error instanceof Error ? error.message : String(error)
     } finally {
       working = false
+    }
+  }
+
+  async function startWith(mode: AnyListen.IPCSync.TideStartMode, confirmText: string) {
+    if (await showSimpleConfirmModal(confirmText)) {
+      await apply({ action: 'start', mode })
+    }
+  }
+
+  async function runMigration(mode: AnyListen.IPCSync.TideMigrationMode) {
+    if (!migration) return
+    const target = migration.direction === 'webdav_to_tide' ? '汐听同步' : 'WebDAV'
+    const tip = mode === 'overwrite'
+      ? `先保存本机备份，再用预览中的歌单覆盖「${target}」？`
+      : `先保存本机备份，并将预览中的歌单合并到「${target}」？`
+    if (await showSimpleConfirmModal(tip)) {
+      await apply({ action: 'migrate', preview: migration.id, mode })
     }
   }
 </script>
@@ -51,24 +68,37 @@
       </form>
     {:else}
       <p>{info.account} · {info.url}</p>
-      <div class="actions">
-        {#if info.started}
-          <button disabled={working} onclick={() => apply({ action: 'sync' })}>立即同步</button>
-        {:else}
-          <button disabled={working} onclick={() => apply({ action: 'preview' })}>从 WebDAV 迁移</button>
+      {#if !info.started}
+        <p class="hint">请选择首次同步方式（与下方 WebDAV 同步相互独立）：</p>
+        <div class="actions">
+          <button disabled={working} onclick={() => void startWith('remote_to_local', '用云端歌单覆盖本机歌单，并开启汐听同步？本机现有歌单将被替换。')}>从云端覆盖到本地</button>
+          <button disabled={working} onclick={() => void startWith('local_to_remote', '用本机歌单覆盖云端歌单，并开启汐听同步？云端现有歌单将被替换。')}>本地覆盖云端</button>
+          <button disabled={working} onclick={() => void startWith('merge', '将本机歌单与云端歌单合并，并开启汐听同步？')}>合并歌单</button>
           <button disabled={working} onclick={async () => {
-            if (await showSimpleConfirmModal('将本机歌单与当前账号的歌单合并，并开始同步？')) void apply({ action: 'start' })
-          }}>合并本机歌单并开启同步</button>
-        {/if}
-        <button disabled={working} onclick={async () => {
-          if (await showSimpleConfirmModal('断开此设备的汐听同步？')) void apply({ action: 'disconnect' })
-        }}>断开连接</button>
+            if (await showSimpleConfirmModal('断开此设备的汐听同步？')) void apply({ action: 'disconnect' })
+          }}>断开连接</button>
+        </div>
+      {:else}
+        <div class="actions">
+          <button disabled={working} onclick={() => apply({ action: 'sync' })}>立即同步</button>
+          <button disabled={working} onclick={async () => {
+            if (await showSimpleConfirmModal('断开此设备的汐听同步？')) void apply({ action: 'disconnect' })
+          }}>断开连接</button>
+        </div>
+      {/if}
+      <div class="actions">
+        <button disabled={working} onclick={() => apply({ action: 'preview', direction: 'webdav_to_tide' })}>从 WebDAV 迁移到汐听同步</button>
+        <button disabled={working} onclick={() => apply({ action: 'preview', direction: 'tide_to_webdav' })}>从汐听同步迁移到 WebDAV</button>
       </div>
       {#if migration}
         <div class="preview">
-          <strong>迁移预览</strong>
+          <strong>{migration.direction === 'webdav_to_tide' ? '迁移预览（WebDAV → 汐听同步）' : '迁移预览（汐听同步 → WebDAV）'}</strong>
           <ul>{#each migration.lists as list}<li>{list.name} · {list.count} 首</li>{/each}</ul>
-          <button disabled={working} onclick={() => { if (migration) void apply({ action: 'start', preview: migration.id }) }}>备份并迁移</button>
+          <div class="actions">
+            <button disabled={working} onclick={() => void runMigration('merge')}>备份并合并迁移</button>
+            <button disabled={working} onclick={() => void runMigration('overwrite')}>备份并覆盖目标</button>
+            <button disabled={working} onclick={() => { migration = undefined }}>取消</button>
+          </div>
         </div>
       {/if}
       {#if info.started}
@@ -102,6 +132,7 @@
   input:not([type='checkbox']), button { font: inherit; color: inherit; background: transparent; border: 1px solid currentColor; border-radius: 8px; padding: 6px 10px; }
   input[type='url'] { width: min(32rem, 68vw); }
   button:disabled { opacity: .55; }
-  .preview { padding: 12px; border: 1px solid #8274aa70; border-radius: 8px; }
+  .preview { padding: 12px; border: 1px solid #8274aa70; border-radius: 8px; display: grid; gap: 8px; }
   .preview ul { max-height: 15rem; overflow: auto; }
+  .hint { margin: 0; opacity: .8; font-size: .92em; }
 </style>

@@ -374,22 +374,37 @@ function cacheSizeLabel(mb) {
 }
 function settings() {
   const cacheMb = data.cacheLimitMb || 1024
-  const paired = data.tide && data.tide.account
-  const syncTime = data.lastSync ? '上次同步 · ' + new Date(data.lastSync).toLocaleString() : data.syncConfigured ? '等待同步' : '尚未配置';
+  const paired = Boolean(data.tide && data.tide.account)
+  const tideStarted = Boolean(paired && data.tide.started)
+  const tideSyncTime = data.lastSync ? '上次同步 · ' + new Date(data.lastSync).toLocaleString() : '等待同步'
+  const davSyncTime = data.davLastSync ? '上次同步 · ' + new Date(data.davLastSync).toLocaleString() : data.dav ? '已配置' : '尚未配置'
   return '<div class="pageTitle"><h1>设置</h1></div><div class="settingGroups"><section>' +
     '<h2>同步</h2><div class="setting"><div><strong>汐听同步服务</strong><small>' +
-    esc(paired ? data.tide.account + ' · ' + syncTime : '使用服务器地址和一次性配对码') +
+    esc(tideStarted ? data.tide.account + ' · ' + tideSyncTime : paired ? data.tide.account + ' · 请选择首次同步方式' : '使用服务器地址和一次性配对码') +
     '</small></div>' + (paired ? button('tideDisconnect', '断开') : button('tidePair', '配对')) + '</div>' +
-    (paired
-      ? '<div class="setting"><div><strong>同步音源</strong><small>' +
+    (paired && !tideStarted
+      ? '<div class="actions">' +
+        button('tideStart:remote_to_local', '从云端覆盖到本地') +
+        button('tideStart:local_to_remote', '本地覆盖云端') +
+        button('tideStart:merge', '合并歌单') + '</div>'
+      : '') +
+    (tideStarted
+      ? '<div class="actions">' + button('syncTide', data.syncing ? '正在同步…' : '立即同步汐听', 'sync') + '</div>' +
+        '<div class="setting"><div><strong>同步音源</strong><small>' +
         (data.tide.sources ? '已开启' : '默认关闭') + '</small></div>' +
         button('tideSources:' + String(!data.tide.sources), data.tide.sources ? '关闭' : '开启') + '</div>' +
         (data.tide.hasReview ? button('tideApprove', '审核服务器音源') : '')
-      : '<div class="setting"><div><strong>WebDAV</strong><small>' + esc(syncTime) +
-        '</small></div>' + button('dav', '配置') + '</div>') +
-    (data.syncConfigured ? button('sync', data.syncing ? '正在同步…' : '立即同步', 'sync') : '') +
-    (paired && data.changeWatchError ?
+      : '') +
+    (tideStarted && data.changeWatchError ?
       '<p class="muted" role="status">' + esc('自动同步监听 · ' + data.changeWatchError + '，正在重试') + '</p>' : '') +
+    '<div class="setting"><div><strong>WebDAV 同步</strong><small>' + esc(davSyncTime) +
+    '</small></div><div class="actions">' + button('dav', data.dav ? '修改' : '配置') +
+    (data.dav ? button('syncDav', '立即同步', 'sync') + button('davDisconnect', '断开') : '') + '</div></div>' +
+    (paired && data.dav
+      ? '<div class="setting"><div><strong>同步方式迁移</strong><small>WebDAV 与汐听同步相互独立，可双向迁移歌单</small></div><div class="actions">' +
+        button('migrateWebdavToTide', 'WebDAV → 汐听') +
+        button('migrateTideToWebdav', '汐听 → WebDAV') + '</div></div>'
+      : '') +
     '<p id="status" role="status">' + esc(data.status) + '</p></section><section><h2>播放与显示</h2>' +
     selectOption('playMode', '播放顺序', modes) +
     selectOption('quality', '首选音质', { auto: '音源默认', '128k': '标准 128k', '320k': '高品质 320k', flac: '无损 FLAC' }) +
@@ -665,7 +680,8 @@ view.addEventListener('click', (event) => {
   else if (item.do === 'save-online' && online) {
     app('saveCatalog', { action: detailAction(), id: String(online.id), name: online.name, platform: online.platform })
   } else if (item.do && item.do.startsWith('tideSources:')) app('tideSources', item.do.slice('tideSources:'.length))
-  else if (['tidePair', 'tideDisconnect', 'tideApprove', 'dav', 'sync', 'source', 'updateSources', 'checkAppUpdate', 'projectSource', 'clearMediaCache'].includes(item.do)) app(item.do)
+  else if (item.do && item.do.startsWith('tideStart:')) app('tideStart', item.do.slice('tideStart:'.length))
+  else if (['tidePair', 'tideDisconnect', 'tideApprove', 'dav', 'davDisconnect', 'sync', 'syncTide', 'syncDav', 'migrateWebdavToTide', 'migrateTideToWebdav', 'source', 'updateSources', 'checkAppUpdate', 'projectSource', 'clearMediaCache'].includes(item.do)) app(item.do)
   else if (item.do === 'retry-options') {
     loadCatalog('options')
     draw()

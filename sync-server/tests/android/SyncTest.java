@@ -17,10 +17,27 @@ public class SyncTest extends Instrumentation {
     try {
       Context context=getTargetContext();
       MusicStore store=MusicStore.get(context);
-      if (TideSync.enabled(store)) TideSync.disconnect(store);
-      TideSync.pair(store, "http://127.0.0.1:8472", args.getString("code"));
-      TideSync.sync(store);
       String role=args.getString("role");
+      if (TideSync.paired(store)) TideSync.disconnect(store);
+      TideSync.pairPending(store, "http://127.0.0.1:8472", args.getString("code"));
+      check(TideSync.paired(store) && !TideSync.enabled(store), "pairPending waits for explicit initial mode");
+      TideSync.start(store, "phone".equals(role) ? "merge" : "remote_to_local");
+      check(TideSync.enabled(store), "start activates tide sync");
+      TideSync.sync(store);
+      // Verify 3-way merge respects deletions and preserves concurrent additions.
+      JSONObject baseLib = DesktopPlaylists.blank();
+      JSONObject s1 = MusicStore.obj("id", "tx_a", "name", "A", "singer", "S", "meta", MusicStore.obj("source", "tx"));
+      JSONObject s2 = MusicStore.obj("id", "tx_b", "name", "B", "singer", "S", "meta", MusicStore.obj("source", "tx"));
+      JSONObject s3 = MusicStore.obj("id", "tx_c", "name", "C", "singer", "S", "meta", MusicStore.obj("source", "tx"));
+      baseLib.getJSONObject("loveList").getJSONArray("list").put(s1);
+      JSONObject localDel = new JSONObject(baseLib.toString());
+      localDel.getJSONObject("loveList").put("list", new JSONArray().put(s2));
+      JSONObject remoteAdd = new JSONObject(baseLib.toString());
+      remoteAdd.getJSONObject("loveList").getJSONArray("list").put(s3);
+      JSONObject merged3 = DesktopPlaylists.mergeLibraries3Way(baseLib, localDel, remoteAdd);
+      String mergedLove = merged3.getJSONObject("loveList").getJSONArray("list").toString();
+      check(!mergedLove.contains("tx_a") && mergedLove.contains("tx_b") && mergedLove.contains("tx_c"),
+          "3-way merge preserves local deletion and both additions");
       String keys=store.desktop.lists().toString();
       check(keys.contains("通勤歌单"),"identical playlist name");
       check(!TideSync.status(store).getBoolean("sources"),"sources default off");
