@@ -470,7 +470,7 @@ public final class PlayerActivity extends Activity {
         startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(AppUpdater.REPOSITORY)));
         break;
       case "quality":
-        if (!Arrays.asList("auto", "128k", "320k", "flac").contains(arg)) return;
+        if (!Arrays.asList("auto", "128k", "320k", "flac", "flac24bit").contains(arg)) return;
         store.prefs.edit().putString("quality", arg).apply();
         refresh();
         break;

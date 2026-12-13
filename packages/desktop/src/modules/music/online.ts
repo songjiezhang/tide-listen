@@ -6,7 +6,7 @@ import {
   getMusicUrlByExtensionSource,
   getMusicUrl as getMusicUrlResource,
 } from '@any-listen/app/modules/resources'
-import { buildMusicCacheId, getFileType } from '@any-listen/common/tools'
+import { buildMusicCacheId, getFileType, resolveEffectiveQuality } from '@any-listen/common/tools'
 
 import { appState } from '@/app'
 import { workers } from '@/worker'
@@ -55,9 +55,15 @@ export const getMusicUrl = async ({
   quality?: string
 }): Promise<AnyListen.IPCMusic.MusicUrlInfo> => {
   const targetQuality = quality ?? appState.appSetting['player.playQuality']
-  const id = buildMusicCacheId(musicInfo, targetQuality)
-  const cachedUrl = await workers.dbService.getMusicUrl(id)
-  if (cachedUrl && !isRefresh) return { isFromCache: true, quality: targetQuality, url: cachedUrl }
+  const effectiveQuality = resolveEffectiveQuality(targetQuality, musicInfo)
+  if (!isRefresh) {
+    const cachedUrl = await workers.dbService.getMusicUrl(buildMusicCacheId(musicInfo, targetQuality))
+    if (cachedUrl) return { isFromCache: true, quality: targetQuality, url: cachedUrl }
+    if (effectiveQuality !== targetQuality) {
+      const effectiveCachedUrl = await workers.dbService.getMusicUrl(buildMusicCacheId(musicInfo, effectiveQuality))
+      if (effectiveCachedUrl) return { isFromCache: true, quality: effectiveQuality, url: effectiveCachedUrl }
+    }
+  }
   signal?.throwIfAborted()
   const info = await getMusicUrlResource({
     signal,
@@ -66,9 +72,10 @@ export const getMusicUrl = async ({
     type: getFileType(targetQuality),
   })
   signal?.throwIfAborted()
-  void workers.dbService.musicUrlSave([{ id, url: info.url }])
+  const actualQuality = info.quality || targetQuality
+  void workers.dbService.musicUrlSave([{ id: buildMusicCacheId(musicInfo, actualQuality), url: info.url }])
   return {
-    quality: info.quality,
+    quality: actualQuality,
     url: info.url,
     isFromCache: false,
   }

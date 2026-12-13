@@ -108,6 +108,9 @@ export const initPreloadNextMusic = () => {
             resetRandomNextMusicInfo()
             preloadMusicInfo.info = null
             preloadMusicInfo.preProgress = playerState.progress.nowPlayTime
+          } else if (keys.includes('player.playQuality')) {
+            preloadMusicInfo.info = null
+            preloadMusicInfo.preProgress = playerState.progress.nowPlayTime
           }
         })
       )

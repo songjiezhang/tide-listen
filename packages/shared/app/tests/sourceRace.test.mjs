@@ -14,6 +14,7 @@ import {
   UnsupportedSourceError,
   raceSourcesWithHedge,
 } from '../modules/resources/sourceRace.ts'
+import { resolveLxQualities, toLxSong } from '../modules/worker/extensionService/lxQuality.ts'
 import { LxRequestScopes } from '../modules/worker/extensionService/lxRequestScopes.ts'
 import { LxSessionPool } from '../modules/worker/extensionService/lxSessionPool.ts'
 
@@ -291,4 +292,60 @@ test('detached script HTTP is released with its original owners even when a new 
     scopes.http(async () => {}),
     /No active LX request/
   )
+})
+
+test('resolveLxQualities filters by track metadata while retaining 128k safety fallback', () => {
+  assert.deepEqual(
+    resolveLxQualities('flac24bit', {
+      '128k': { sizeStr: '3 MB' },
+      '320k': { sizeStr: '8 MB' },
+    }),
+    ['320k', '128k']
+  )
+  assert.deepEqual(
+    resolveLxQualities('master', {
+      '128k': { sizeStr: '3 MB' },
+      flac: { sizeStr: '28 MB' },
+      flac24bit: { sizeStr: '64 MB' },
+    }),
+    ['flac24bit', 'flac', '128k']
+  )
+  assert.deepEqual(resolveLxQualities('flac', { flac: { sizeStr: '25 MB' } }), ['flac', '128k'])
+  assert.deepEqual(resolveLxQualities('320k', undefined), ['320k', '192k', '128k'])
+})
+
+test('toLxSong preserves _types map, types array, and per-quality hashes for LX scripts', () => {
+  const song = toLxSong({
+    id: 'kg_1_hash128',
+    name: 'Test Song',
+    singer: 'Artist',
+    interval: '03:30',
+    isLocal: false,
+    meta: {
+      source: 'kg',
+      musicId: '1',
+      albumName: 'Album',
+      albumId: 2,
+      albumAudioId: 'group-1',
+      hash: 'hash128',
+      createTime: 0,
+      updateTime: 0,
+      posTime: 0,
+      qualitys: {
+        '128k': { sizeStr: '3 MB', hash: 'hash128' },
+        '320k': { sizeStr: '8 MB', hash: 'hash320' },
+        flac: { sizeStr: '30 MB', hash: 'hashflac' },
+      },
+    },
+  })
+  assert.equal(song.hash, 'hash128')
+  assert.equal(song.albumAudioId, 'group-1')
+  assert.equal(song._types.flac.hash, 'hashflac')
+  assert.equal(song._types.flac.size, '30 MB')
+  assert.ok(Array.isArray(song.types))
+  assert.deepEqual(
+    song.types.find((t) => t.type === '320k'),
+    { type: '320k', size: '8 MB', hash: 'hash320' }
+  )
+  assert.equal(song.meta._qualitys.flac.hash, 'hashflac')
 })

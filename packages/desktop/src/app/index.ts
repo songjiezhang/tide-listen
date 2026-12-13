@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync } from 'node:fs'
+import { cp } from 'node:fs/promises'
 import path from 'node:path'
 
 import { initCommon } from '@any-listen/app/common'
@@ -91,9 +92,11 @@ export const applyElectronEnvParams = () => {
 
 export const setUserDataPath = async () => {
   // windows平台下如果应用目录下存在 portable 文件夹则将数据存在此文件下
+  let isPortable = false
   if (process.platform == 'win32') {
     const portablePath = path.join(path.dirname(app.getPath('exe')), '/portable')
     if (existsSync(portablePath)) {
+      isPortable = true
       app.setPath('appData', portablePath)
       const appDataPath = path.join(portablePath, '/userData')
       if (!existsSync(appDataPath)) mkdirSync(appDataPath)
@@ -103,6 +106,28 @@ export const setUserDataPath = async () => {
 
   const userDataPath = app.getPath('userData')
   appState.dataPath = path.join(userDataPath, 'AnyListenDatas')
+
+  // 首次升级到独立数据目录时，从旧版 any-listen 目录复制一份数据（不改动原目录）
+  if (!isPortable && !existsSync(appState.dataPath)) {
+    const legacyDataPath = path.join(app.getPath('appData'), 'any-listen', 'AnyListenDatas')
+    if (path.resolve(legacyDataPath) !== path.resolve(appState.dataPath) && existsSync(legacyDataPath)) {
+      const skipTopDirs = new Set(['cache', 'temp', 'logs'])
+      try {
+        await cp(legacyDataPath, appState.dataPath, {
+          recursive: true,
+          force: false,
+          filter(src) {
+            const rel = path.relative(legacyDataPath, src)
+            if (!rel) return true
+            const top = rel.split(path.sep)[0]
+            return !skipTopDirs.has(top)
+          },
+        })
+      } catch (err) {
+        log.warn('Migrate legacy userData failed:', err)
+      }
+    }
+  }
 
   appState.cacheDataPath = `${appState.dataPath}/cache`
   appState.tempDataPath = `${appState.dataPath}/temp`
@@ -116,9 +141,9 @@ export const registerDeeplink = () => {
     // Set the path of electron.exe and your app.
     // These two additional parameters are only available on windows.
     // console.log(process.execPath, process.argv)
-    app.setAsDefaultProtocolClient('anylisten', process.execPath, process.argv.slice(1))
+    app.setAsDefaultProtocolClient('tidelisten', process.execPath, process.argv.slice(1))
   } else {
-    app.setAsDefaultProtocolClient('anylisten')
+    app.setAsDefaultProtocolClient('tidelisten')
   }
 
   // deep link
@@ -172,7 +197,7 @@ export const listenerElectronEvent = () => {
     // https://github.com/lyswhut/lx-music-desktop/issues/773
     contents.session.setSpellCheckerDictionaryDownloadURL('http://0.0.0.0')
 
-    contents.setUserAgent(contents.getUserAgent().replace(/\s(any-listen|Electron)\/[^\s]+/g, ''))
+    contents.setUserAgent(contents.getUserAgent().replace(/\s(any-listen|tide-listen|Electron)\/[^\s]+/g, ''))
   })
 
   app.on('activate', () => {

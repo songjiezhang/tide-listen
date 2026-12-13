@@ -11,10 +11,10 @@ const rootPath = path.join(__dirname, '../../..')
  * @see https://www.electron.build/configuration/configuration
  */
 const options = {
-  appId: 'cn.toside.anylisten.desktop',
+  appId: 'io.github.songjiezhang.tidelisten.desktop',
   productName: 'TideListen',
   extraMetadata: {
-    name: 'any-listen',
+    name: 'tide-listen',
     main: 'dist/electron/main.js',
     description: '汐听 TideListen 音乐播放器',
     author: {
@@ -25,8 +25,8 @@ const options = {
   beforePack,
   afterPack,
   protocols: {
-    name: 'anylisten-protocol',
-    schemes: ['anylisten'],
+    name: 'tidelisten-protocol',
+    schemes: ['tidelisten'],
   },
   directories: {
     buildResources: './resources',
@@ -103,7 +103,7 @@ const linuxOptions = {
         'Name[zh_CN]': '汐听',
         'Name[zh_TW]': '汐聽',
         Encoding: 'UTF-8',
-        MimeType: 'x-scheme-handler/anylisten',
+        MimeType: 'x-scheme-handler/tidelisten',
         StartupNotify: 'false',
       },
       // Name: 'TideListen',

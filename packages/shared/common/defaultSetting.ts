@@ -19,7 +19,7 @@ const defaultSetting: AnyListen.AppSetting = {
 
   'player.startupAutoPlay': false,
   'player.togglePlayMethod': 'listLoop',
-  'player.playQuality': '128k',
+  'player.playQuality': '320k',
   'player.isShowTaskProgess': true,
   'player.volume': 1,
   'player.isMute': false,

@@ -123,6 +123,20 @@ export const logFormat = (log: AnyListen.LogInfo | AnyListen.Extension.LogInfo) 
 export const buildMusicCacheId = (musicInfo: AnyListen.Music.MusicInfo, quality: string) => {
   return `${musicInfo.id}_${quality}`
 }
+export const resolveEffectiveQuality = (preferred: string, musicInfo: AnyListen.Music.MusicInfo): string => {
+  if (musicInfo.isLocal) return preferred
+  const qualitys = musicInfo.meta.qualitys
+  if (!qualitys) return preferred
+  const index = QUALITYS.indexOf(preferred as AnyListen.Music.Quality)
+  if (index < 0) return preferred
+  const hasAnyDeclared = QUALITYS.some((q) => qualitys[q] != null)
+  if (!hasAnyDeclared) return preferred
+  for (let i = index; i >= 0; i--) {
+    const q = QUALITYS[i]
+    if (qualitys[q] != null) return q
+  }
+  return '128k'
+}
 export const getFileType = (quality: string): AnyListen.Music.FileType => {
   switch (quality) {
     case '128k':

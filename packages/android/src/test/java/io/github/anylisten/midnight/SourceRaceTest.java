@@ -314,14 +314,18 @@ public class SourceRaceTest {
     java.util.Set<String> declared = new java.util.HashSet<>(Arrays.asList("128k", "320k"));
     assertEquals(
         Arrays.asList("320k", "128k"), LxSources.resolveQualitiesForDeclared("flac", declared));
-    // auto defaults to 128k first (matching lx-music-mobile), honoring remembered working quality first.
     assertEquals(
-        Arrays.asList("128k", "320k"), LxSources.resolveQualitiesForDeclared("auto", declared));
+        Arrays.asList("flac24bit", "flac", "320k", "128k"),
+        LxSources.resolveQualitiesForDeclared(
+            "flac24bit", new java.util.HashSet<>(Arrays.asList("128k", "320k", "flac", "flac24bit"))));
+    // auto prioritizes 320k first, honoring remembered working quality first.
     assertEquals(
-        Arrays.asList("320k", "128k"),
-        LxSources.resolveQualitiesForDeclared("auto", declared, "320k"));
+        Arrays.asList("320k", "128k"), LxSources.resolveQualitiesForDeclared("auto", declared));
     assertEquals(
-        Arrays.asList("128k", "320k", "flac", "flac24bit"),
+        Arrays.asList("128k", "320k"),
+        LxSources.resolveQualitiesForDeclared("auto", declared, "128k"));
+    assertEquals(
+        Arrays.asList("320k", "128k", "flac", "flac24bit"),
         LxSources.resolveQualitiesForDeclared("auto", Collections.emptySet()));
   }
 

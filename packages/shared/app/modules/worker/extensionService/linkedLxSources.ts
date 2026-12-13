@@ -18,6 +18,7 @@ import { createCommon } from './extensionApis/common'
 import { createStore } from './extensionApis/storage'
 import { i18n } from './i18n'
 import { createBoxs } from './internalExtension/shared'
+import { resolveLxQualities, toLxSong } from './lxQuality'
 import { LxSessionPool } from './lxSessionPool'
 import { updateExtensionSettings } from './shared'
 import { getConfig } from './shared/configStore'
@@ -303,34 +304,6 @@ export const installTideSources = async (input: AnyListen.IPCSync.TideSource[]) 
   await updateExtensionSettings(extension.id, { importedScriptSources: sources, enabledScripts: enabled })
 }
 
-const qualities = ['128k', '192k', '320k', 'wav', 'flac', 'flac24bit', 'dolby', 'master']
-
-// The installed loader's isolate preload accepts LX Music's song fields.
-const toLxSong = ({ name, singer, interval, meta }: AnyListen.Music.MusicInfoOnline) => ({
-  name,
-  singer,
-  interval,
-  source: meta.source,
-  songmid: meta.musicId,
-  albumName: meta.albumName,
-  albumId: meta.albumId,
-  hash: meta.hash,
-  strMediaMid: meta.strMediaMid,
-  albumMid: meta.albumMid,
-  songId: meta.songId,
-  copyrightId: meta.copyrightId,
-  lrcUrl: meta.lrcUrl,
-  mrcUrl: meta.mrcUrl,
-  trcUrl: meta.trcUrl,
-  typeUrl: {},
-  types: Object.fromEntries(
-    Object.entries(meta.qualitys ?? {}).map(([quality, { sizeStr, ...rest }]) => [
-      quality,
-      sizeStr == null ? rest : { ...rest, size: sizeStr },
-    ])
-  ),
-})
-
 export async function resolveLxMusicUrl(
   { quality = '128k', musicInfo }: AnyListen.IPCExtension.MusicUrlParams,
   signal?: AbortSignal
@@ -358,11 +331,11 @@ export async function resolveLxMusicUrl(
   })
   const song = toLxSong(musicInfo)
   const platform = musicInfo.meta.source
-  const getKey = (info: Source) => `${info.id}::${platform}`
-  const available = qualities.slice(0, qualities.indexOf(quality) + 1).reverse()
+  const available = resolveLxQualities(quality, musicInfo.meta.qualitys)
   let lastError: Error = new UnsupportedSourceError(i18n.t('lx_source_no_match'))
   const unavailable = new Set<string>()
-  for (const type of available.length ? available : [quality]) {
+  for (const type of available) {
+    const getKey = (info: Source) => `${info.id}::${platform}::${type}`
     const candidates = sources.filter(({ id }) => {
       if (unavailable.has(id)) return false
       const session = sessions.peek(id)

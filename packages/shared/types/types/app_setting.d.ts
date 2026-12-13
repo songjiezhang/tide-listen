@@ -92,7 +92,7 @@ declare global {
       /**
        * 优先播放的音质
        */
-      'player.playQuality': '128k' | '320k' | 'flac' | 'flac24bit'
+      'player.playQuality': '128k' | '320k' | 'flac' | 'flac24bit' | 'dolby' | 'master'
 
       /**
        * 是否显示任务栏进度条

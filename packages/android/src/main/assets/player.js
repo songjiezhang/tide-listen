@@ -407,7 +407,7 @@ function settings() {
       : '') +
     '<p id="status" role="status">' + esc(data.status) + '</p></section><section><h2>播放与显示</h2>' +
     selectOption('playMode', '播放顺序', modes) +
-    selectOption('quality', '首选音质', { auto: '音源默认', '128k': '标准 128k', '320k': '高品质 320k', flac: '无损 FLAC' }) +
+    selectOption('quality', '首选音质', { auto: '音源默认', '128k': '标准 128k', '320k': '高品质 320k', flac: '无损 FLAC', flac24bit: '高解析 FLAC 24bit' }) +
     toggleOption('unmetered', '仅在非计费网络播放') +
     toggleOption('keepScreen', '播放时保持亮屏', '播放器位于前台时生效') +
     toggleOption('showListeningList', '显示试听列表') +

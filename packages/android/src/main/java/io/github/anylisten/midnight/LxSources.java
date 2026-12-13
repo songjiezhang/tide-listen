@@ -315,9 +315,9 @@ final class LxSources {
   // Use the same quality ladder as the desktop LX source loader.
   private static final List<String> QUALITY_ORDER =
       Arrays.asList("128k", "192k", "320k", "wav", "flac", "flac24bit", "dolby", "master");
-  // Match lx-music-mobile default (128k first for fast startup & low bandwidth) with upward fallback.
+  // Prioritize 320k in auto mode, then fall back to 128k / lossless qualities.
   private static final List<String> AUTO_QUALITY_ORDER =
-      Arrays.asList("128k", "320k", "flac", "flac24bit");
+      Arrays.asList("320k", "128k", "flac", "flac24bit");
 
   static List<String> playbackQualities(String preferred) {
     int index = QUALITY_ORDER.indexOf(preferred);

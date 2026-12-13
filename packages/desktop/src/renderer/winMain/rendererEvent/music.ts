@@ -21,7 +21,8 @@ export const cancelPlaybackUrl = () => {
 export const createExposeMusic = () => {
   return {
     async getMusicUrl(event, info) {
-      const key = JSON.stringify([info.musicInfo.id, info.quality, !!info.isRefresh])
+      const targetQuality = info.quality ?? appState.appSetting['player.playQuality']
+      const key = JSON.stringify([info.musicInfo.id, targetQuality, !!info.isRefresh])
       let pending = urls.get(key)
       if (info.playback && playback !== pending) cancelPlaybackUrl()
       if (!pending || pending.controller.signal.aborted) {
