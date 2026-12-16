@@ -39,6 +39,7 @@ const createProxyServer = async () => {
             // 当客户端断开时，销毁所有流
             const cleanup = () => {
               if (result.body!.destroyed) return
+              result.body!.on('error', () => {})
               result.body!.destroy() // 中止上游请求
               res.removeListener('close', cleanup)
               req.removeListener('close', cleanup)

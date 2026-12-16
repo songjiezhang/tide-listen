@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs/promises'
 
-import { buildVirtualPublicPath } from '@any-listen/common/tools'
+import { buildVirtualPublicPath, VIRTUAL_PROTOCOL } from '@any-listen/common/tools'
 import { checkAndCreateDir, checkFile, extname, joinPath, randomBytes, toMD5, toSha256 } from '@any-listen/nodejs'
 import { verifyResource, type Options } from '@any-listen/nodejs/request'
 
@@ -29,6 +29,29 @@ export const createProxy = async (url: string, reqOptions: Options = {}, enabled
     enabledCache,
   })
   return buildVirtualPublicPath(proxyServerState.proxyBaseUrl, name)
+}
+
+export const extractProxyName = (url: string): string | null => {
+  if (!url.startsWith(VIRTUAL_PROTOCOL) || !proxyServerState.proxyBaseUrl) return null
+  const prefix = `${VIRTUAL_PROTOCOL}${proxyServerState.proxyBaseUrl}/`
+  if (!url.startsWith(prefix)) return null
+  let name: string
+  try {
+    name = decodeURIComponent(url.slice(prefix.length).split('?')[0])
+  } catch {
+    return null
+  }
+  if (!name || name.length > 128 || !/^[\w.]+$/.test(name)) return null
+  return name
+}
+
+export const isProxyUrlAvailable = async (url: string): Promise<boolean> => {
+  if (!url.startsWith(VIRTUAL_PROTOCOL)) return true
+  const name = extractProxyName(url)
+  if (!name) return false
+  if (proxyServerState.proxyMap.has(name)) return true
+  if (!proxyServerState.cacheDir) return false
+  return checkFile(joinPath(proxyServerState.cacheDir, name))
 }
 
 export const checkProxyCache = async (url: string) => {

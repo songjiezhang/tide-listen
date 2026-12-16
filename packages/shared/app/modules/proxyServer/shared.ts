@@ -12,7 +12,7 @@ export const checkAllowedExt = (ext: string) => {
   return ALLOWED_EXT.includes(ext.toLowerCase())
 }
 
-const RANGE_REGEX = /bytes=(?:\d*)-(?:\d*)/
+const RANGE_REGEX = /bytes=(\d*)-(\d*)/
 export const parseRange = (range?: string) => {
   if (!range) return null
   const matches = RANGE_REGEX.exec(range)
@@ -25,7 +25,7 @@ export const parseRange = (range?: string) => {
   let end: number | undefined
   if (matches[2]) {
     end = parseInt(matches[2], 10)
-    if (isNaN(end) || (start && end < start)) end = undefined
+    if (isNaN(end) || (start != null && end < start)) end = undefined
   }
 
   return { start, end }

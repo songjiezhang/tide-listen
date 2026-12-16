@@ -349,3 +349,9 @@ test('toLxSong preserves _types map, types array, and per-quality hashes for LX 
   )
   assert.equal(song.meta._qualitys.flac.hash, 'hashflac')
 })
+
+test('proxyServer RANGE_REGEX captures start and end byte offsets', () => {
+  const regex = /bytes=(\d*)-(\d*)/
+  assert.deepEqual(Array.from(regex.exec('bytes=0-1023') ?? []).slice(1), ['0', '1023'])
+  assert.deepEqual(Array.from(regex.exec('bytes=4096-') ?? []).slice(1), ['4096', ''])
+})

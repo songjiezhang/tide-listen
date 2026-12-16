@@ -1,3 +1,4 @@
+import { isProxyUrlAvailable } from '@any-listen/app/modules/proxyServer'
 import {
   getMusicLyricByExtensionSource,
   getMusicLyric as getMusicLyricResource,
@@ -13,6 +14,14 @@ import { workers } from '@/app/worker'
 
 import { getCachedLyricInfo, saveLyricInfo } from './shared'
 
+const getValidCachedUrl = async (id: string): Promise<string | null> => {
+  const cachedUrl = await workers.dbService.getMusicUrl(id)
+  if (!cachedUrl) return null
+  if (await isProxyUrlAvailable(cachedUrl)) return cachedUrl
+  void workers.dbService.musicUrlRemove([id])
+  return null
+}
+
 export const getMusicUrlByExtSource = async ({
   musicInfo,
   quality,
@@ -27,8 +36,11 @@ export const getMusicUrlByExtSource = async ({
   quality?: string
 }): Promise<AnyListen.IPCMusic.MusicUrlInfo> => {
   const targetQuality = quality ?? appState.appSetting['player.playQuality']
-  const cachedUrl = await workers.dbService.getMusicUrl(buildMusicCacheId(musicInfo, targetQuality))
-  if (cachedUrl && !isRefresh) return { isFromCache: true, quality: targetQuality, url: cachedUrl }
+  const cacheId = buildMusicCacheId(musicInfo, targetQuality)
+  if (!isRefresh) {
+    const cachedUrl = await getValidCachedUrl(cacheId)
+    if (cachedUrl) return { isFromCache: true, quality: targetQuality, url: cachedUrl }
+  }
   const info = await getMusicUrlByExtensionSource({
     musicInfo,
     quality: targetQuality,
@@ -54,11 +66,16 @@ export const getMusicUrl = async ({
 }): Promise<AnyListen.IPCMusic.MusicUrlInfo> => {
   const targetQuality = quality ?? appState.appSetting['player.playQuality']
   const effectiveQuality = resolveEffectiveQuality(targetQuality, musicInfo)
-  if (!isRefresh) {
-    const cachedUrl = await workers.dbService.getMusicUrl(buildMusicCacheId(musicInfo, targetQuality))
+  const targetCacheId = buildMusicCacheId(musicInfo, targetQuality)
+  const effectiveCacheId = buildMusicCacheId(musicInfo, effectiveQuality)
+  if (isRefresh) {
+    const staleIds = effectiveCacheId === targetCacheId ? [targetCacheId] : [targetCacheId, effectiveCacheId]
+    await workers.dbService.musicUrlRemove(staleIds)
+  } else {
+    const cachedUrl = await getValidCachedUrl(targetCacheId)
     if (cachedUrl) return { isFromCache: true, quality: targetQuality, url: cachedUrl }
     if (effectiveQuality !== targetQuality) {
-      const effectiveCachedUrl = await workers.dbService.getMusicUrl(buildMusicCacheId(musicInfo, effectiveQuality))
+      const effectiveCachedUrl = await getValidCachedUrl(effectiveCacheId)
       if (effectiveCachedUrl) return { isFromCache: true, quality: effectiveQuality, url: effectiveCachedUrl }
     }
   }
